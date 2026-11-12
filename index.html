@@ -60,7 +60,8 @@
         }
 
         /* Force monospace font for select and its options */
-        select#supermarket {
+        select#supermarket,
+        select.list-supermarket {
             font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
         }
 
@@ -239,9 +240,28 @@
 
             <!-- View Mode (Shopping List) -->
             <div v-if="isViewMode">
-                <!-- Progress info -->
-                <div class="text-sm text-slate-500 mb-2 no-print" v-if="supermarketDisplay">
-                    {{ supermarketDisplay }}
+                <!-- Supermarket picker -->
+                <div v-if="isRecategorising" class="no-print mb-2 text-sm text-slate-500" role="status">
+                    Re-sorting for {{ recategorisingLabel }}...
+                </div>
+                <div v-else-if="!supermarket"
+                    class="no-print mb-2 p-2 rounded bg-amber-100 text-slate-700 text-sm flex flex-wrap items-center gap-2">
+                    <span>Sorted for any supermarket.</span>
+                    <label for="listSupermarket" class="sr-only">Choose your shop</label>
+                    <select id="listSupermarket" class="list-supermarket border border-amber-300 bg-white px-1 py-0.5 rounded"
+                        :value="''" @change="changeSupermarket($event)">
+                        <option value="" disabled>Choose your shop</option>
+                        <option v-for="(name, key) in supermarkets" :key="key" :value="key">{{ name }}</option>
+                    </select>
+                </div>
+                <div v-else class="no-print mb-2 text-sm text-slate-500">
+                    <label for="listSupermarket" class="sr-only">Supermarket</label>
+                    <select id="listSupermarket"
+                        class="list-supermarket bg-transparent text-slate-500 underline decoration-dotted cursor-pointer"
+                        :value="supermarket" @change="changeSupermarket($event)">
+                        <option v-for="(name, key) in supermarkets" :key="key" :value="key">{{ name }}</option>
+                        <option value="">Any supermarket</option>
+                    </select>
                 </div>
 
                 <!-- Shopping list items grouped by area -->
@@ -446,6 +466,8 @@
                 isEditing: false,
                 editText: '',
                 isEditLoading: false,
+                isRecategorising: false,
+                recategorisingLabel: '',
                 lastChanges: null,  // {added: [], removed: [], kept: []}
                 showChanges: false,
 
@@ -576,6 +598,7 @@
                         }
 
                         const data = await response.json();
+                        this.rememberSupermarket(data.supermarket);
                         this.showList(data);
 
                     } catch (error) {
@@ -922,7 +945,7 @@
                     this.meta = null;
                     this.inputText = '';
                     this.images = [];
-                    this.selectedSupermarket = '';
+                    this.selectedSupermarket = this.rememberedSupermarket();
                     this.errorMessage = '';
                     this.selectedItemId = null;
                     this.isEditing = false;
@@ -953,6 +976,58 @@
                             this.cancelEdit();
                         }
                         return;
+                    }
+                },
+
+                rememberedSupermarket() {
+                    try {
+                        const key = window.localStorage.getItem('shoppr.supermarket') || '';
+                        return key in this.supermarkets ? key : '';
+                    } catch (e) {
+                        return '';
+                    }
+                },
+
+                rememberSupermarket(key) {
+                    try {
+                        if (key && key in this.supermarkets) {
+                            window.localStorage.setItem('shoppr.supermarket', key);
+                        }
+                    } catch (e) {
+                        // Storage can be unavailable (private mode, blocked site data).
+                    }
+                },
+
+                async changeSupermarket(event) {
+                    const select = event.target;
+                    const newKey = select.value || null;
+                    if (newKey === (this.supermarket || null) || this.isRecategorising) return;
+
+                    this.errorMessage = '';
+                    this.recategorisingLabel = newKey ? this.supermarkets[newKey] : 'any supermarket';
+                    this.isRecategorising = true;
+
+                    try {
+                        const response = await fetch(`/api/list/${this.listId}/supermarket`, {
+                            method: 'PUT',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ supermarket: newKey })
+                        });
+
+                        if (!response.ok) {
+                            const error = await response.json().catch(() => ({}));
+                            throw new Error(error.detail || 'Failed to change supermarket');
+                        }
+
+                        const data = await response.json();
+                        this.rememberSupermarket(data.supermarket);
+                        this.showList(data, false);
+                    } catch (error) {
+                        console.error('Supermarket change error:', error);
+                        this.errorMessage = error.message || 'Failed to change supermarket';
+                    } finally {
+                        this.isRecategorising = false;
+                        this.recategorisingLabel = '';
                     }
                 },
 
@@ -1161,6 +1236,8 @@
                 }
             },
             mounted() {
+                this.selectedSupermarket = this.rememberedSupermarket();
+
                 // Check if we're on a list page (5-char alphanumeric slug)
                 const path = window.location.pathname;
                 const match = path.match(/^\/([a-z0-9]{5})$/);

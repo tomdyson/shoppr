@@ -324,3 +324,63 @@ def update_shopping_list(list_id: str, new_items: List[dict], changes: dict) -> 
 
         conn.commit()
         return revision
+
+
+def recategorise_list(
+    list_id: str,
+    supermarket: Optional[str],
+    assignments: List[dict],
+) -> Optional[int]:
+    """
+    Change a list's supermarket and move its existing items into new areas.
+
+    Items are updated in place, so their ids and checked status are kept.
+
+    Args:
+        list_id: The list ID to update
+        supermarket: The new supermarket key, or None for any supermarket
+        assignments: One dict per item with id, area, area_order and item_order
+
+    Returns:
+        The resulting list revision if successful, otherwise None
+    """
+    with get_db() as conn:
+        list_row = conn.execute(
+            'SELECT id FROM shopping_lists WHERE id = ?',
+            (list_id,)
+        ).fetchone()
+
+        if not list_row:
+            return None
+
+        for assignment in assignments:
+            conn.execute(
+                '''
+                UPDATE shopping_items
+                SET area = ?, area_order = ?, item_order = ?
+                WHERE id = ? AND list_id = ?
+                ''',
+                (
+                    assignment['area'],
+                    assignment['area_order'],
+                    assignment['item_order'],
+                    assignment['id'],
+                    list_id,
+                )
+            )
+
+        conn.execute(
+            '''
+            UPDATE shopping_lists
+            SET supermarket = ?, updated_at = CURRENT_TIMESTAMP, revision = revision + 1
+            WHERE id = ?
+            ''',
+            (supermarket, list_id)
+        )
+        revision = conn.execute(
+            'SELECT revision FROM shopping_lists WHERE id = ?',
+            (list_id,)
+        ).fetchone()['revision']
+
+        conn.commit()
+        return revision

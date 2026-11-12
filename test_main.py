@@ -455,3 +455,155 @@ def test_api_invalid_supermarket(client, temp_db, mock_llm_response, mock_llm_us
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+# Changing a list's supermarket
+def _item_ids_by_name(list_id):
+    data = database.get_shopping_list(list_id)
+    return {
+        item['name']: item
+        for group in data['groups']
+        for item in group['items']
+    }
+
+
+def _llm_areas(items_by_name, areas_by_name):
+    """Build a fake LLM recategorise response as a JSON string."""
+    return json.dumps([
+        {"id": items_by_name[name]['id'], "area": area}
+        for name, area in areas_by_name.items()
+    ])
+
+
+def test_api_change_supermarket_resorts_in_place(client, temp_db, mock_llm_response, mock_llm_usage):
+    """Changing supermarket re-sorts items, keeps ids and ticks, and bumps the revision."""
+    list_id = database.create_shopping_list(mock_llm_response, None)
+    before = _item_ids_by_name(list_id)
+    database.update_item_status(list_id, before['Bananas']['id'], True)
+
+    llm_answer = _llm_areas(before, {
+        "Semi-skimmed milk": "dairy",
+        "Bananas": "produce",
+        "Bread": "bakery",
+    })
+    with patch.object(main.openrouter_client, 'chat_completion',
+                      return_value=(llm_answer, mock_llm_usage)) as mock_chat:
+        response = client.put(f"/api/list/{list_id}/supermarket", json={"supermarket": "waitrose"})
+
+    assert response.status_code == 200
+    mock_chat.assert_called_once()
+    assert "Waitrose" in mock_chat.call_args.kwargs['messages'][0]['content']
+
+    data = response.json()
+    assert data['supermarket'] == 'waitrose'
+    assert data['supermarket_display'] == 'Waitrose'
+    assert data['revision'] == 2  # one tick + one re-sort
+    assert 'recategorise' in data['meta']
+    assert [g['area'] for g in data['groups']] == ['produce', 'bakery', 'dairy']
+
+    after = _item_ids_by_name(list_id)
+    assert {n: i['id'] for n, i in after.items()} == {n: i['id'] for n, i in before.items()}
+    assert after['Bananas']['checked'] is True
+    assert database.get_shopping_list(list_id)['supermarket'] == 'waitrose'
+
+
+def test_api_change_supermarket_uses_layout_order(client, temp_db, mock_llm_usage):
+    """Area order comes from the chosen layout, not from the LLM."""
+    items = [
+        {"name": "Frozen peas", "quantity": None, "area": "frozen", "area_order": 6},
+        {"name": "Basmati rice", "quantity": None, "area": "pantry", "area_order": 7},
+    ]
+    list_id = database.create_shopping_list(items, None)
+    before = _item_ids_by_name(list_id)
+
+    # Waitrose puts frozen (14) after world_foods (7).
+    llm_answer = _llm_areas(before, {"Frozen peas": "frozen", "Basmati rice": "world_foods"})
+    with patch.object(main.openrouter_client, 'chat_completion',
+                      return_value=(llm_answer, mock_llm_usage)):
+        response = client.put(f"/api/list/{list_id}/supermarket", json={"supermarket": "waitrose"})
+
+    assert response.status_code == 200
+    assert [g['area'] for g in response.json()['groups']] == ['world_foods', 'frozen']
+
+
+def test_api_change_supermarket_falls_back_to_other(client, temp_db, mock_llm_response, mock_llm_usage):
+    """A skipped item or unknown area goes to 'other' when most items are usable."""
+    list_id = database.create_shopping_list(mock_llm_response, None)
+    before = _item_ids_by_name(list_id)
+
+    llm_answer = json.dumps([
+        {"id": before['Semi-skimmed milk']['id'], "area": "dairy"},
+        {"id": before['Bananas']['id'], "area": "produce"},
+        {"id": before['Bread']['id'], "area": "not_an_area"},
+    ])
+    with patch.object(main.openrouter_client, 'chat_completion',
+                      return_value=(llm_answer, mock_llm_usage)):
+        response = client.put(f"/api/list/{list_id}/supermarket", json={"supermarket": "tesco"})
+
+    assert response.status_code == 200
+    groups = {g['area']: [i['name'] for i in g['items']] for g in response.json()['groups']}
+    assert groups['other'] == ['Bread']
+
+
+def test_api_change_supermarket_rejects_bad_llm_output(client, temp_db, mock_llm_response, mock_llm_usage):
+    """Mostly unusable LLM output returns 500 and leaves the list unchanged."""
+    list_id = database.create_shopping_list(mock_llm_response, None)
+    before = database.get_shopping_list(list_id)
+
+    with patch.object(main.openrouter_client, 'chat_completion',
+                      return_value=('[{"id": 99999, "area": "dairy"}]', mock_llm_usage)):
+        response = client.put(f"/api/list/{list_id}/supermarket", json={"supermarket": "tesco"})
+    assert response.status_code == 500
+
+    with patch.object(main.openrouter_client, 'chat_completion',
+                      return_value=('not json', mock_llm_usage)):
+        response = client.put(f"/api/list/{list_id}/supermarket", json={"supermarket": "tesco"})
+    assert response.status_code == 500
+
+    after = database.get_shopping_list(list_id)
+    assert after['supermarket'] is None
+    assert after['revision'] == before['revision']
+    assert after['groups'] == before['groups']
+
+
+def test_api_change_supermarket_same_value_skips_llm(client, temp_db, mock_llm_response):
+    """Choosing the current supermarket again doesn't call the LLM."""
+    list_id = database.create_shopping_list(mock_llm_response, "tesco")
+
+    with patch.object(main.openrouter_client, 'chat_completion') as mock_chat:
+        response = client.put(f"/api/list/{list_id}/supermarket", json={"supermarket": "tesco"})
+
+    assert response.status_code == 200
+    mock_chat.assert_not_called()
+    assert response.json()['revision'] == 0
+
+
+def test_api_change_supermarket_to_any(client, temp_db, mock_llm_response, mock_llm_usage):
+    """Setting null switches the list back to the generic layout."""
+    list_id = database.create_shopping_list(mock_llm_response, "tesco")
+    before = _item_ids_by_name(list_id)
+    llm_answer = _llm_areas(before, {
+        "Semi-skimmed milk": "dairy",
+        "Bananas": "produce",
+        "Bread": "bakery",
+    })
+
+    with patch.object(main.openrouter_client, 'chat_completion',
+                      return_value=(llm_answer, mock_llm_usage)) as mock_chat:
+        response = client.put(f"/api/list/{list_id}/supermarket", json={"supermarket": None})
+
+    assert response.status_code == 200
+    assert "Generic Supermarket Layout" in mock_chat.call_args.kwargs['messages'][0]['content']
+    assert response.json()['supermarket'] is None
+    assert response.json()['supermarket_display'] is None
+
+
+def test_api_change_supermarket_validation(client, temp_db, mock_llm_response):
+    """Bad slug, unknown supermarket and missing list are rejected before any LLM call."""
+    list_id = database.create_shopping_list(mock_llm_response, None)
+
+    with patch.object(main.openrouter_client, 'chat_completion') as mock_chat:
+        assert client.put("/api/list/BAD!/supermarket", json={"supermarket": "tesco"}).status_code == 400
+        assert client.put(f"/api/list/{list_id}/supermarket", json={"supermarket": "costco"}).status_code == 400
+        assert client.put("/api/list/zzzzz/supermarket", json={"supermarket": "tesco"}).status_code == 404
+    mock_chat.assert_not_called()

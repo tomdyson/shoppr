@@ -152,6 +152,10 @@ class UpdateItemRequest(BaseModel):
     checked: bool
 
 
+class UpdateSupermarketRequest(BaseModel):
+    supermarket: Optional[str] = None  # None means "any supermarket"
+
+
 class EditListRequest(BaseModel):
     text: str  # Natural language edit instructions
 
@@ -447,6 +451,119 @@ EDIT INSTRUCTIONS:
             raise ValueError(f"LLM edit response field '{key}' must be a list")
         changes[key] = value
     return items, changes, usage_stats
+
+
+LAYOUT_AREA_PATTERN = re.compile(r"\*\*(\w+)\*\*\s*\(area_order:\s*(\d+)\)")
+
+
+def parse_layout_area_orders(store_layout: str) -> Dict[str, int]:
+    """Read the area keys and their order from a supermarket layout prompt."""
+    return {key: int(order) for key, order in LAYOUT_AREA_PATTERN.findall(store_layout)}
+
+
+def recategorise_items_with_llm(
+    items: List[dict],
+    supermarket: Optional[str]
+) -> Tuple[List[dict], Dict[str, Any]]:
+    """
+    Assign existing items to areas in a supermarket's layout.
+
+    The LLM only chooses an area for each item id; names, quantities and ids
+    are left untouched so checked state survives the re-sort.
+
+    Returns:
+        Tuple of (assignments, usage_stats). Each assignment has id, area,
+        area_order and item_order.
+    """
+    store_layout = load_prompt(supermarket)
+    area_orders = parse_layout_area_orders(store_layout)
+    if not area_orders:
+        raise ValueError("Supermarket layout has no areas")
+
+    item_lines = "\n".join(
+        f"{item['id']}: {item['name']}" + (f" ({item['quantity']})" if item.get('quantity') else "")
+        for item in items
+    )
+
+    system_prompt = f"""You are a shopping list organizer. Assign each item to an area of this store layout.
+
+{store_layout}
+
+Each input line is "<id>: <item name>". Respond with a JSON array containing one object per item:
+- "id": The item id, exactly as given
+- "area": Category key from the layout above (e.g., "dairy", "produce")
+
+Example output:
+[
+    {{"id": 12, "area": "dairy"}},
+    {{"id": 13, "area": "produce"}}
+]
+
+IMPORTANT: Include every id exactly once. Respond ONLY with the JSON array, no additional text."""
+
+    messages = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": item_lines}
+    ]
+
+    raw_response, usage_stats = openrouter_client.chat_completion(
+        model=MODEL_NAME,
+        messages=messages
+    )
+
+    print(f"Recategorise model used: {MODEL_NAME}")
+    print(f"Token count - Input: {usage_stats['input_tokens']}, Output: {usage_stats['output_tokens']}, Cost: ${usage_stats['cost']:.6f}")
+    print("Raw LLM recategorise response:", raw_response)
+
+    result = json.loads(strip_markdown_code_blocks(raw_response))
+    return build_recategorise_assignments(items, result, area_orders), usage_stats
+
+
+def build_recategorise_assignments(
+    items: List[dict],
+    llm_result: Any,
+    area_orders: Dict[str, int]
+) -> List[dict]:
+    """
+    Turn the LLM's id -> area answers into validated database assignments.
+
+    Items the LLM skipped or put in an unknown area go to "other". If that
+    happens to more than half the list, the answer is rejected.
+    """
+    if not isinstance(llm_result, list):
+        raise ValueError("LLM recategorise response must be a JSON array")
+
+    item_ids = {item['id'] for item in items}
+    chosen_areas: Dict[int, str] = {}
+    for entry in llm_result:
+        if not isinstance(entry, dict):
+            continue
+        try:
+            item_id = int(entry.get('id'))
+        except (TypeError, ValueError):
+            continue
+        area = entry.get('area')
+        if item_id in item_ids and item_id not in chosen_areas and area in area_orders:
+            chosen_areas[item_id] = area
+
+    fallback_count = len(item_ids) - len(chosen_areas)
+    if items and fallback_count * 2 > len(items):
+        raise ValueError(
+            f"LLM recategorise response was unusable for {fallback_count} of {len(items)} items"
+        )
+
+    other_order = area_orders.get('other', max(area_orders.values()) + 1)
+    assignments = []
+    # Keep each item's current relative position within its new area.
+    for position, item in enumerate(items):
+        area = chosen_areas.get(item['id'], 'other')
+        assignments.append({
+            'id': item['id'],
+            'area': area,
+            'area_order': area_orders.get(area, other_order),
+            'item_order': position,
+        })
+    return assignments
 
 
 # Serve index.html at root
@@ -762,6 +879,54 @@ async def edit_list(list_id: str, request: EditListRequest):
     except Exception as e:
         print(f"Error editing list: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Error editing list: {str(e)}")
+
+
+@app.put("/api/list/{list_id}/supermarket", response_model=ShoppingListResponse)
+async def update_list_supermarket(list_id: str, request: UpdateSupermarketRequest):
+    """Change a list's supermarket and re-sort its items into that layout."""
+    if not is_valid_slug(list_id):
+        raise HTTPException(status_code=400, detail="Invalid list ID format")
+
+    supermarket = request.supermarket or None
+    if supermarket and supermarket not in SUPERMARKETS:
+        raise HTTPException(status_code=400, detail="Invalid supermarket")
+
+    list_data = database.get_shopping_list(list_id)
+    if list_data is None:
+        raise HTTPException(status_code=404, detail="Shopping list not found")
+
+    if list_data['supermarket'] == supermarket:
+        return format_list_response(list_data)
+
+    items = [
+        {'id': item['id'], 'name': item['name'], 'quantity': item.get('quantity')}
+        for group in list_data['groups']
+        for item in group['items']
+    ]
+
+    try:
+        usage = None
+        assignments: List[dict] = []
+        if items:
+            assignments, usage = recategorise_items_with_llm(items, supermarket)
+    except json.JSONDecodeError as e:
+        raise HTTPException(status_code=500, detail=f"Failed to parse LLM response: {str(e)}")
+    except Exception as e:
+        print(f"Error recategorising list: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Error changing supermarket: {str(e)}")
+
+    revision = database.recategorise_list(list_id, supermarket, assignments)
+    if revision is None:
+        raise HTTPException(status_code=404, detail="Shopping list not found")
+
+    response = format_list_response(database.get_shopping_list(list_id))
+    if usage is not None:
+        response.meta = {"recategorise": usage}
+    list_event_broker.publish(list_id, {
+        "type": "list.replaced",
+        "revision": revision,
+    })
+    return response
 
 
 @app.get("/{list_id}.pdf")
