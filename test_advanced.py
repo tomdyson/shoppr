@@ -461,3 +461,55 @@ def test_sse_events_stream_endpoint(client, temp_db, mock_list_data):
         assert lines[0] == "event: list-change"
         assert lines[1] == 'data: {"type":"connected","revision":0}'
 
+
+
+# Supermarket layout prompts
+@pytest.mark.parametrize("supermarket", [None, *main.SUPERMARKETS.keys()])
+def test_layout_prompts_are_well_formed(supermarket):
+    """Every layout lists known areas in a clean 1..n order, ends in shared rules."""
+    layout = main.load_prompt(supermarket)
+    orders = main.parse_layout_area_orders(layout)
+
+    assert orders, f"no areas parsed for {supermarket}"
+    assert set(orders) <= set(main.AREA_DISPLAY_NAMES), set(orders) - set(main.AREA_DISPLAY_NAMES)
+    assert sorted(orders.values()) == list(range(1, len(orders) + 1))
+    assert "other" in orders
+    assert "Sorting rules (all stores)" in layout
+    # The shared rules must not introduce areas of their own.
+    assert main.parse_layout_area_orders(
+        (main.BASE_DIR / "prompts" / main.SHARED_GUIDELINES_FILE).read_text()
+    ) == {}
+
+
+def test_create_uses_layout_order_not_llm_order():
+    """area_order comes from the layout; unknown areas fall back to 'other'."""
+    llm_items = [
+        {"name": "Sourdough", "quantity": None, "area": "bakery", "area_order": 99},
+        {"name": "Bananas", "quantity": "6", "area": "produce"},
+        {"name": "Mystery", "quantity": None, "area": "space_food", "area_order": 1},
+    ]
+    usage = {"input_tokens": 1, "output_tokens": 1, "cost": 0.0}
+    with patch.object(main.openrouter_client, "chat_completion",
+                      return_value=(json.dumps(llm_items), usage)):
+        items, _ = main.process_items_with_llm("sourdough\nbananas\nmystery", "lidl")
+
+    by_name = {i["name"]: i for i in items}
+    assert by_name["Sourdough"]["area_order"] == 1  # Lidl opens with the bakery
+    assert by_name["Bananas"]["area_order"] == 2
+    assert by_name["Mystery"]["area"] == "other"
+    assert by_name["Mystery"]["area_order"] == main.parse_layout_area_orders(main.load_prompt("lidl"))["other"]
+
+
+def test_edit_uses_layout_order_not_llm_order():
+    """Edits also take area_order from the layout."""
+    llm_result = {
+        "items": [{"name": "Lasagne", "quantity": None, "area": "ready_meals", "area_order": 1}],
+        "added": ["Lasagne"], "removed": [], "kept": [],
+    }
+    usage = {"input_tokens": 1, "output_tokens": 1, "cost": 0.0}
+    with patch.object(main.openrouter_client, "chat_completion",
+                      return_value=(json.dumps(llm_result), usage)):
+        items, _, _ = main.process_edit_with_llm([], "add lasagne", "ms")
+
+    assert items[0]["area"] == "ready_meals"
+    assert items[0]["area_order"] == main.parse_layout_area_orders(main.load_prompt("ms"))["ready_meals"]

@@ -4,10 +4,10 @@ Tesco stores typically have produce near the entrance, moving clockwise through 
 
 Organize items into these areas, ordered by typical Tesco layout:
 
-1. **produce** (area_order: 1) - Fresh fruits, vegetables, prepared salads
+1. **produce** (area_order: 1) - Fresh fruits, vegetables, prepared salads, herbs, flowers
 2. **bakery** (area_order: 2) - In-store bakery, bread aisle
 3. **dairy** (area_order: 3) - Milk, cheese, yogurt, butter, eggs, cream
-4. **meat** (area_order: 4) - Fresh meat counter, packaged meat, fish
+4. **meat** (area_order: 4) - Meat and fish counters, packaged meat and fish
 5. **deli** (area_order: 5) - Deli counter, olives, cooked meats
 6. **world_foods** (area_order: 6) - International foods section
 7. **pantry** (area_order: 7) - Tins, jars, pasta, rice, cooking sauces
@@ -24,4 +24,5 @@ Organize items into these areas, ordered by typical Tesco layout:
 18. **pet** (area_order: 18) - Pet food, pet supplies
 19. **other** (area_order: 19) - Miscellaneous
 
-Note: This is for larger Tesco stores. Express stores have a more compact layout.
+Note: This is for larger Tesco stores (Extra and Superstore). Express stores have a more compact layout.
+Tesco Finest and other own-brand items should be categorized by product type.

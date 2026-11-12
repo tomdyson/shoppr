@@ -1,14 +1,14 @@
 # Waitrose Store Layout
 
-Waitrose typically has a premium layout with produce and bakery near the entrance.
+Waitrose typically has a premium layout with produce and bakery near the entrance. This layout is for full-size Waitrose shops, not Little Waitrose.
 
 Organize items into these areas, ordered by typical Waitrose layout:
 
-1. **produce** (area_order: 1) - Fresh fruits, vegetables, salads
+1. **produce** (area_order: 1) - Fresh fruits, vegetables, salads, herbs, flowers
 2. **bakery** (area_order: 2) - In-store bakery, artisan breads
-3. **dairy** (area_order: 3) - Milk, cheese, eggs, yogurt, butter
-4. **meat** (area_order: 4) - Butcher counter, packaged meat, fish
-5. **deli** (area_order: 5) - Deli counter, olives, antipasti, cheese counter
+3. **dairy** (area_order: 3) - Milk, cheese (including the cheese counter), eggs, yogurt, butter
+4. **meat** (area_order: 4) - Butcher and fish counters, packaged meat and fish
+5. **deli** (area_order: 5) - Deli counter, cooked meats, olives, antipasti, dips
 6. **pantry** (area_order: 6) - Canned goods, pasta, oils, vinegars
 7. **world_foods** (area_order: 7) - International foods
 8. **breakfast** (area_order: 8) - Cereals, spreads, honey

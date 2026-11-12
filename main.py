@@ -109,6 +109,7 @@ AREA_DISPLAY_NAMES = {
     "baby": "Baby",
     "pet": "Pet",
     "world_foods": "World Foods",
+    "ready_meals": "Ready Meals",
     "other": "Other",
 }
 
@@ -231,6 +232,9 @@ def is_valid_slug(slug: str) -> bool:
     return bool(re.match(r'^[a-z0-9]{5}$', slug))
 
 
+SHARED_GUIDELINES_FILE = "_guidelines.md"
+
+
 def load_prompt(supermarket: Optional[str]) -> str:
     """Load the appropriate supermarket prompt file."""
     prompt_name = supermarket if supermarket and supermarket in SUPERMARKETS else "generic"
@@ -239,8 +243,39 @@ def load_prompt(supermarket: Optional[str]) -> str:
     if not prompt_path.exists():
         prompt_path = BASE_DIR / "prompts" / "generic.md"
 
-    with open(prompt_path, 'r') as f:
-        return f.read()
+    layout = prompt_path.read_text()
+    guidelines_path = BASE_DIR / "prompts" / SHARED_GUIDELINES_FILE
+    if guidelines_path.exists():
+        layout = f"{layout.rstrip()}\n\n{guidelines_path.read_text().strip()}\n"
+    return layout
+
+
+LAYOUT_AREA_PATTERN = re.compile(r"\*\*(\w+)\*\*\s*\(area_order:\s*(\d+)\)")
+
+
+def parse_layout_area_orders(store_layout: str) -> Dict[str, int]:
+    """Read the area keys and their order from a supermarket layout prompt."""
+    return {key: int(order) for key, order in LAYOUT_AREA_PATTERN.findall(store_layout)}
+
+
+def apply_layout_order(items: Any, store_layout: str) -> Any:
+    """
+    Set each item's area_order from the store layout instead of trusting the LLM.
+
+    Items in an area the layout doesn't list are moved to "other". Anything
+    that isn't a list of dicts is returned unchanged for the caller to reject.
+    """
+    area_orders = parse_layout_area_orders(store_layout)
+    if not isinstance(items, list) or not area_orders:
+        return items
+    other_order = area_orders.get('other', max(area_orders.values()) + 1)
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        if item.get('area') not in area_orders:
+            item['area'] = 'other'
+        item['area_order'] = area_orders.get(item['area'], other_order)
+    return items
 
 
 def process_items_with_llm(items_text: str, supermarket: Optional[str]) -> Tuple[List[dict], Dict[str, Any]]:
@@ -255,12 +290,11 @@ Respond with a JSON array. Each item must have:
 - "name": Item name (cleaned up, standardized - e.g., "Semi-skimmed milk" not "milk semi skimmed")
 - "quantity": Quantity if specified (e.g., "2", "500g", "x3"), null if not specified
 - "area": Category key from the layout above (e.g., "dairy", "produce")
-- "area_order": Number from the layout order above
 
 Example output:
 [
-    {{"name": "Semi-skimmed milk", "quantity": "2L", "area": "dairy", "area_order": 3}},
-    {{"name": "Bananas", "quantity": "6", "area": "produce", "area_order": 1}}
+    {{"name": "Semi-skimmed milk", "quantity": "2L", "area": "dairy"}},
+    {{"name": "Bananas", "quantity": "6", "area": "produce"}}
 ]
 
 IMPORTANT: Respond ONLY with the JSON array, no additional text."""
@@ -284,7 +318,7 @@ IMPORTANT: Respond ONLY with the JSON array, no additional text."""
 
     # Parse response
     cleaned_response = strip_markdown_code_blocks(raw_response)
-    return json.loads(cleaned_response), usage_stats
+    return apply_layout_order(json.loads(cleaned_response), store_layout), usage_stats
 
 
 def ocr_images_with_llm(images_base64: List[str]) -> Tuple[str, Dict[str, Any]]:
@@ -387,13 +421,12 @@ Each item in the "items" array must have:
 - "name": Item name (cleaned up, standardized)
 - "quantity": Quantity if specified (e.g., "2", "500g"), null if not specified
 - "area": Category key from the layout above (e.g., "dairy", "produce")
-- "area_order": Number from the layout order above
 
 Example response:
 {{
     "items": [
-        {{"name": "Semi-skimmed milk", "quantity": "2L", "area": "dairy", "area_order": 3}},
-        {{"name": "Salmon fillets", "quantity": "400g", "area": "meat", "area_order": 4}}
+        {{"name": "Semi-skimmed milk", "quantity": "2L", "area": "dairy"}},
+        {{"name": "Salmon fillets", "quantity": "400g", "area": "meat"}}
     ],
     "added": ["Salmon fillets"],
     "removed": ["Bananas"],
@@ -443,6 +476,7 @@ EDIT INSTRUCTIONS:
     for index, item in enumerate(items):
         if not isinstance(item, dict):
             raise ValueError(f"LLM edit response 'items[{index}]' must be a JSON object")
+    apply_layout_order(items, store_layout)
 
     changes: Dict[str, List[Any]] = {}
     for key in ("added", "removed", "kept"):
@@ -451,14 +485,6 @@ EDIT INSTRUCTIONS:
             raise ValueError(f"LLM edit response field '{key}' must be a list")
         changes[key] = value
     return items, changes, usage_stats
-
-
-LAYOUT_AREA_PATTERN = re.compile(r"\*\*(\w+)\*\*\s*\(area_order:\s*(\d+)\)")
-
-
-def parse_layout_area_orders(store_layout: str) -> Dict[str, int]:
-    """Read the area keys and their order from a supermarket layout prompt."""
-    return {key: int(order) for key, order in LAYOUT_AREA_PATTERN.findall(store_layout)}
 
 
 def recategorise_items_with_llm(
@@ -616,7 +642,7 @@ async def process_text(request: ProcessTextRequest):
             raise HTTPException(status_code=500, detail="No items found in input")
 
         for item in items:
-            if not all(k in item for k in ("name", "area", "area_order")):
+            if not isinstance(item, dict) or not all(k in item for k in ("name", "area", "area_order")):
                 raise HTTPException(status_code=500, detail="Invalid item format from LLM")
 
         # Save to database
@@ -682,7 +708,7 @@ async def process_image(request: ProcessImageRequest):
             raise HTTPException(status_code=500, detail="No items found in image")
 
         for item in items:
-            if not all(k in item for k in ("name", "area", "area_order")):
+            if not isinstance(item, dict) or not all(k in item for k in ("name", "area", "area_order")):
                 raise HTTPException(status_code=500, detail="Invalid item format from LLM")
 
         # Save to database
@@ -831,7 +857,7 @@ async def edit_list(list_id: str, request: EditListRequest):
             raise HTTPException(status_code=500, detail="Invalid response from LLM")
 
         for item in new_items:
-            if not all(k in item for k in ("name", "area", "area_order")):
+            if not isinstance(item, dict) or not all(k in item for k in ("name", "area", "area_order")):
                 raise HTTPException(status_code=500, detail="Invalid item format from LLM")
 
         # Update the database

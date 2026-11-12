@@ -1,14 +1,14 @@
 # Sainsbury's Store Layout
 
-Sainsbury's stores typically have produce and bakery near the entrance.
+Sainsbury's stores typically have produce and bakery near the entrance. This layout is for main Sainsbury's supermarkets, not Sainsbury's Local.
 
 Organize items into these areas, ordered by typical Sainsbury's layout:
 
-1. **produce** (area_order: 1) - Fresh fruit, vegetables, salads
+1. **produce** (area_order: 1) - Fresh fruit, vegetables, salads, herbs, flowers
 2. **bakery** (area_order: 2) - Fresh bread, in-store bakery
 3. **dairy** (area_order: 3) - Milk, eggs, cheese, yogurt
-4. **meat** (area_order: 4) - Fresh meat, fish, poultry
-5. **deli** (area_order: 5) - Counter service, olives, antipasti
+4. **meat** (area_order: 4) - Fresh meat, poultry, fish counter, packaged fish
+5. **deli** (area_order: 5) - Deli counter, cooked meats, olives, antipasti, dips
 6. **frozen** (area_order: 6) - Frozen foods
 7. **pantry** (area_order: 7) - Tinned goods, pasta, rice
 8. **world_foods** (area_order: 8) - International cuisine
