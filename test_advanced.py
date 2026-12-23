@@ -512,6 +512,75 @@ def test_sse_events_stream_endpoint(client, temp_db, mock_list_data):
         assert lines[1] == 'data: {"type":"connected","revision":0}'
 
 
+def test_list_event_broker_tracks_distinct_clients_for_shared_detection():
+    """A second distinct client marks a list shared and notifies existing subscribers."""
+    broker = ListEventBroker(queue_size=1, max_tracked_lists=2)
+    q1 = broker.subscribe("list1", "device-a")
+    assert not broker.is_shared("list1")
+
+    # Same device reconnecting or opening a second tab does not mark it shared
+    q1_tab2 = broker.subscribe("list1", "device-a")
+    assert not broker.is_shared("list1")
+    assert q1.empty()
+    assert q1_tab2.empty()
+
+    # A second distinct device marks it shared and notifies existing queues
+    q2 = broker.subscribe("list1", "device-b")
+    assert broker.is_shared("list1")
+    assert q1.get_nowait() == {"type": "list.shared"}
+    assert q1_tab2.get_nowait() == {"type": "list.shared"}
+    assert q2.empty()
+
+    # A third device does not re-emit list.shared
+    q3 = broker.subscribe("list1", "device-c")
+    assert q1.empty()
+    assert q2.empty()
+    assert q3.empty()
+
+    # Full queues keep their revisioned event instead of dropping it for list.shared
+    full_q = broker.subscribe("list2", "device-a")
+    broker.publish("list2", {"type": "item.updated", "revision": 5})
+    broker.subscribe("list2", "device-b")
+    assert broker.is_shared("list2")
+    assert full_q.get_nowait() == {"type": "item.updated", "revision": 5}
+
+    # Client tracking stays bounded to max_tracked_lists
+    broker.subscribe("list3", "device-a")
+    assert len(broker.list_clients) == 2
+    assert "list1" not in broker.list_clients
+
+
+def test_sse_events_reports_shared_when_second_device_connects(client, temp_db, mock_list_data):
+    """Connecting with a second client ID flags the list as shared on connected and live."""
+    list_id = database.create_shopping_list(mock_list_data, "tesco")
+
+    def read_connected(client_param):
+        with client.stream("GET", f"/api/list/{list_id}/events?client={client_param}") as response:
+            assert response.status_code == 200
+            lines = []
+            for line in response.iter_lines():
+                if line:
+                    lines.append(line)
+                if len(lines) >= 2:
+                    break
+            return lines[1]
+
+    # First device connects, then reconnects: still not shared
+    assert read_connected("phone-a") == 'data: {"type":"connected","revision":0}'
+    assert read_connected("phone-a") == 'data: {"type":"connected","revision":0}'
+
+    # Subscribe as phone-a while phone-b opens the list
+    phone_a_queue = main.list_event_broker.subscribe(list_id, "phone-a")
+    try:
+        assert read_connected("phone-b") == 'data: {"type":"connected","revision":0,"shared":true}'
+        assert phone_a_queue.get_nowait() == {"type": "list.shared"}
+    finally:
+        main.list_event_broker.unsubscribe(list_id, phone_a_queue)
+
+    # Phone-a reconnecting later still learns the list is shared
+    assert read_connected("phone-a") == 'data: {"type":"connected","revision":0,"shared":true}'
+
+
 
 # Supermarket layout prompts
 @pytest.mark.parametrize("supermarket", [None, *main.SUPERMARKETS.keys()])
