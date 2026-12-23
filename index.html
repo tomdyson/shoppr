@@ -3,7 +3,7 @@
 
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
     <meta name="theme-color" content="#06b1de">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -54,6 +54,23 @@
             background-color: rgb(52 211 153);
         }
 
+        /* The page reaches the screen edges (viewport-fit=cover), so keep things clear
+           of the iPhone's home indicator and, in landscape, its camera */
+        body,
+        .bottom-bar {
+            padding-left: env(safe-area-inset-left);
+            padding-right: env(safe-area-inset-right);
+        }
+
+        .bottom-bar {
+            padding-bottom: env(safe-area-inset-bottom);
+        }
+
+        .above-home-indicator {
+            margin-bottom: env(safe-area-inset-bottom);
+            margin-left: env(safe-area-inset-left);
+        }
+
         /* Colours for splitting a list */
         .item-row.is-splitting {
             align-items: center;
@@ -75,6 +92,7 @@
 
         .split-brush {
             display: grid;
+            flex: none;
             place-items: center;
             width: 2.75rem;
             height: 2.75rem;
@@ -330,7 +348,7 @@
                             }"
                             @click="isSplitting || (selectedItemId = item.id)">
                             <button v-if="isSplitting" type="button" :id="'item-' + item.id" @click="paintItem(item)"
-                                :aria-pressed="String(!!item.color)"
+                                :aria-pressed="brush ? String(item.color === brush) : undefined"
                                 class="split-dot split-dot-large border-white mr-2" :class="{ 'border-dashed': !splitColors[item.color] }"
                                 :style="{ backgroundColor: splitColors[item.color] ? splitColors[item.color].hex : 'transparent' }"></button>
                             <input v-else type="checkbox" :id="'item-' + item.id" :checked="item.checked"
@@ -435,7 +453,7 @@
                         class="hover:opacity-75 cursor-pointer bg-green-100 px-2 py-1 rounded text-lg">
                         Share
                     </button>
-                    <button v-if="canSplit" type="button" @click="startSplit"
+                    <button v-if="showSplitButton" type="button" @click="startSplit"
                         class="hover:opacity-75 cursor-pointer bg-sky-100 px-2 py-1 rounded text-lg">
                         Split
                     </button>
@@ -447,9 +465,9 @@
                 </div>
 
                 <!-- Colours to split the list with -->
-                <div v-if="isSplitting" class="no-print h-32"></div>
-                <div v-if="isSplitting" class="no-print fixed bottom-0 inset-x-0 z-10 bg-white border-t border-slate-200">
-                    <div class="max-w-screen-md mx-auto px-8 py-3">
+                <div v-if="isSplitting" class="no-print h-40"></div>
+                <div v-if="isSplitting" class="no-print bottom-bar fixed bottom-0 inset-x-0 z-10 bg-white border-t border-slate-200">
+                    <div class="max-w-screen-md mx-auto px-4 sm:px-8 py-3">
                         <p class="text-sm text-slate-500 mb-2">Pick a colour, then tap items or a section name.</p>
                         <div class="flex items-center gap-2">
                             <button v-for="(color, key) in splitColors" :key="key" type="button" @click="brush = key"
@@ -460,7 +478,7 @@
                                 :aria-pressed="String(brush === null)" class="split-brush">
                                 <span class="split-dot split-dot-large border-dashed border-slate-400"></span>
                             </button>
-                            <button type="button" @click="isSplitting = false"
+                            <button type="button" @click="finishSplit"
                                 class="ml-auto hover:opacity-75 bg-green-100 px-4 py-2 rounded text-lg">Done</button>
                         </div>
                     </div>
@@ -493,7 +511,7 @@
         </div>
 
         <!-- Help button -->
-        <div v-if="!isSplitting" class="fixed bottom-4 left-4 no-print">
+        <div v-if="!isSplitting" class="above-home-indicator fixed bottom-4 left-4 no-print">
             <button @click="showHelp = !showHelp"
                 class="w-8 h-8 rounded-full bg-slate-200 hover:bg-slate-300 flex items-center justify-center text-slate-600">
                 ?
@@ -502,7 +520,7 @@
 
         <!-- Help overlay -->
         <div v-if="showHelp"
-            class="fixed bottom-16 left-4 p-4 bg-white shadow-lg rounded-lg border border-slate-200 max-w-sm no-print">
+            class="above-home-indicator fixed bottom-16 left-4 p-4 bg-white shadow-lg rounded-lg border border-slate-200 max-w-sm no-print">
             <h3 class="font-bold mb-2">How to Use</h3>
             <div class="text-sm space-y-2">
                 <p>Type or paste your shopping list, upload one or more images of a list, or do both.</p>
@@ -668,8 +686,12 @@
                 canSplit() {
                     return !!this.view.isShared || !this.view.createdHere || this.usedColors.length > 0;
                 },
+                // Not during an edit, which Split would discard
+                showSplitButton() {
+                    return this.canSplit && !this.isEditing;
+                },
                 showSplitHint() {
-                    return this.canSplit && !this.splitHintSeen && !this.usedColors.length;
+                    return this.showSplitButton && !this.splitHintSeen && !this.usedColors.length;
                 },
                 filters() {
                     if (!this.usedColors.length) return [];
@@ -873,6 +895,7 @@
                     if (savedAt) {
                         this.lastContact = savedAt;
                     } else {
+                        this.dropEmptyFilter();
                         this.markContact();
                     }
                     this.syncLog('snapshot applied', {
@@ -1132,9 +1155,15 @@
                 },
 
                 // Each waiting change is stored under its own key, so that tabs showing the
-                // same list don't overwrite each other's.
+                // same list don't overwrite each other's. Colours have their own prefix:
+                // tabs opened before colours existed send all of shoppr.outbox as ticks.
+                storedChangePrefix(listId, field) {
+                    return `shoppr.${field === 'checked' ? 'outbox' : 'outbox-color'}.${listId}.`;
+                },
+
                 storedChangeKey(listId, key) {
-                    return `shoppr.outbox.${listId}.${key}`;
+                    const { itemId, field } = this.parseOutboxKey(key);
+                    return this.storedChangePrefix(listId, field) + itemId;
                 },
 
                 // Changes are saved here first and stay in the outbox until the server
@@ -1160,10 +1189,13 @@
 
                 readStoredChanges(listId) {
                     const changes = {};
-                    const prefix = this.storedChangeKey(listId, '');
-                    for (const storageKey of this.storageKeys(prefix)) {
-                        const change = this.readStorage(storageKey);
-                        if (change) changes[storageKey.slice(prefix.length)] = { ...change, isStored: true };
+                    for (const field of ITEM_FIELDS) {
+                        const prefix = this.storedChangePrefix(listId, field);
+                        for (const storageKey of this.storageKeys(prefix)) {
+                            const change = this.readStorage(storageKey);
+                            const key = this.outboxKey(storageKey.slice(prefix.length), field);
+                            if (change) changes[key] = { ...change, isStored: true };
+                        }
                     }
                     return changes;
                 },
@@ -1227,8 +1259,10 @@
                 forgetList(listId) {
                     this.writeStorage(`shoppr.list.${listId}`, null);
                     this.writeStorage(`shoppr.view.${listId}`, null);
-                    for (const key of this.storageKeys(this.storedChangeKey(listId, ''))) {
-                        this.writeStorage(key, null);
+                    for (const field of ITEM_FIELDS) {
+                        for (const key of this.storageKeys(this.storedChangePrefix(listId, field))) {
+                            this.writeStorage(key, null);
+                        }
                     }
                 },
 
@@ -1471,7 +1505,9 @@
                         if (this.isEditing) {
                             this.cancelEdit();
                         }
-                        this.isSplitting = false;
+                        if (this.isSplitting) {
+                            this.finishSplit();
+                        }
                         return;
                     }
                 },
@@ -1546,23 +1582,37 @@
                 startSplit() {
                     this.dismissSplitHint();
                     this.isSplitting = true;
-                    this.isEditing = false;
                     this.showHelp = false;
+                },
+
+                finishSplit() {
+                    this.isSplitting = false;
+                    this.dropEmptyFilter();
+                },
+
+                // Once a filter has no items left the full list shows. Forget the filter,
+                // or the view would jump back to it if such an item turned up later. In
+                // Split mode it's kept, since colours are often cleared and put back.
+                dropEmptyFilter() {
+                    if (this.isSplitting || !this.view.filter) return;
+                    if (this.activeFilter !== this.view.filter) this.updateView({ filter: 'all' });
                 },
 
                 // Tapping again with the same colour clears it
                 paintItem(item) {
-                    this.saveChange(item, 'color', item.color === this.brush ? null : this.brush);
-                    return this.sendChanges();
+                    return this.setColor([item], item.color === this.brush ? null : this.brush);
                 },
 
                 paintGroup(group) {
                     const isPainted = group.items.every(item => item.color === this.brush);
-                    const color = isPainted ? null : this.brush;
-                    for (const item of group.items) {
-                        if (item.color !== color) this.saveChange(item, 'color', color);
-                    }
-                    return this.sendChanges();
+                    return this.setColor(group.items, isPainted ? null : this.brush);
+                },
+
+                async setColor(items, color) {
+                    const changing = items.filter(item => item.color !== color);
+                    if (!changing.length) return;
+                    for (const item of changing) this.saveChange(item, 'color', color);
+                    await this.sendChanges();
                 },
 
                 // Edit mode methods
@@ -1702,7 +1752,8 @@
                         eventType: event.type,
                         eventRevision: revision,
                         itemId: event.item_id,
-                        checked: event.checked
+                        checked: event.checked,
+                        color: event.color
                     });
                     if (!Number.isInteger(revision)) {
                         this.syncLog('event ignored: invalid revision', { eventRevision: event.revision });
@@ -1752,12 +1803,14 @@
                                 item[field] = event[field];
                             }
                         }
+                        this.dropEmptyFilter();
                         this.listRevision = revision;
                         this.saveList();
                         this.syncLog('item event applied', {
                             eventRevision: revision,
                             itemId: event.item_id,
-                            checked: event.checked
+                            checked: event.checked,
+                            color: event.color
                         });
                         return;
                     }

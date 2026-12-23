@@ -421,3 +421,81 @@ test('a list saved before items had colours still opens without signal', async (
     assert.ok(tab.isTicked(MILK));
     assert.equal(tab.page.findItem(MILK).color, null);
 });
+
+test('tabs still open on the version before colours never see a waiting colour', async () => {
+    const tab = await openLoadedTab();
+    tab.page.paintItem(tab.page.findItem(MILK));
+    await tab.loseSignal('PUT');
+    await tab.tap(EGGS);
+
+    // That version sends everything under this prefix as a tick
+    const prefix = `shoppr.outbox.${LIST}.`;
+    const seen = Object.keys(tab.storage).filter(key => key.startsWith(prefix));
+    assert.deepEqual(seen, [`${prefix}${EGGS}`]);
+});
+
+test('forgetting a list clears its waiting colours too', async () => {
+    const tab = await openLoadedTab();
+    tab.page.paintItem(tab.page.findItem(MILK));
+    await tab.loseSignal('PUT');
+    tab.page.resync();
+    await tab.reply('PUT', 404, { detail: 'Item not found' });
+    tab.page.saveChange(tab.page.findItem(EGGS), 'color', 'blue');
+    await tab.reply('GET', 404, { detail: 'Shopping list not found' });
+    assert.deepEqual(Object.keys(tab.storage), []);
+});
+
+test('Split is not offered during an edit, so it cannot discard one', async () => {
+    const tab = await openLoadedTab();
+    assert.ok(tab.page.showSplitButton);
+    tab.page.$refs.editTextarea = { focus() {} };
+    tab.page.startEdit();
+    assert.equal(tab.page.showSplitButton, false);
+    assert.equal(tab.page.showSplitHint, false);
+    tab.page.cancelEdit();
+    assert.ok(tab.page.showSplitButton);
+});
+
+test('clearing the colour of items that have none sends nothing', async () => {
+    const tab = await openLoadedTab();
+    tab.page.brush = null;
+    tab.page.paintItem(tab.page.findItem(MILK));
+    tab.page.paintGroup(tab.page.groups[0]);
+    await settle();
+    assert.equal(tab.requests.length, 0);
+    assert.deepEqual(Object.keys(tab.page.outbox), []);
+});
+
+test("a filter that runs out of items is dropped, and doesn't come back by itself", async () => {
+    const tab = openTab();
+    await tab.reply('GET', 200, snapshot(10, { milkColor: 'blue' }));
+    tab.page.updateView({ filter: 'rest' });
+    tab.event(11, EGGS, false, 'yellow');
+    assert.equal(tab.page.activeFilter, 'all');
+    tab.event(12, EGGS, false, null);
+    assert.equal(tab.page.activeFilter, 'all');
+
+    // The same when the list is reloaded rather than updated live
+    tab.page.updateView({ filter: 'blue' });
+    tab.page.resync();
+    await tab.reply('GET', 200, snapshot(13, { eggsColor: 'yellow' }));
+    tab.event(14, MILK, false, 'blue');
+    assert.equal(tab.page.activeFilter, 'all');
+});
+
+test('a filter survives its colour being cleared and put back in Split mode', async () => {
+    const tab = openTab();
+    await tab.reply('GET', 200, snapshot(10, { milkColor: 'blue' }));
+    tab.page.updateView({ filter: 'blue' });
+    tab.page.startSplit();
+    tab.page.paintItem(tab.page.findItem(MILK));
+    await tab.reply('PUT', 200, { success: true, revision: 11 });
+    tab.page.paintItem(tab.page.findItem(EGGS));
+    tab.page.finishSplit();
+    assert.equal(tab.page.activeFilter, 'blue');
+
+    tab.page.startSplit();
+    tab.page.paintItem(tab.page.findItem(EGGS));
+    tab.page.finishSplit();
+    assert.equal(tab.page.view.filter, 'all');
+});

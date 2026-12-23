@@ -197,20 +197,21 @@ def update_item(list_id: str, item_id: int, changes: dict) -> Optional[dict]:
         or None if the item isn't on the list
     """
     with get_db() as conn:
-        item = conn.execute(
-            'SELECT checked, color FROM shopping_items WHERE id = ? AND list_id = ?',
-            (item_id, list_id)
-        ).fetchone()
-
-        if not item:
+        # Write only what changed, before reading anything, so that someone else's
+        # change to the item's other field at the same moment is never undone.
+        fields = [field for field in ('checked', 'color') if field in changes]
+        updated = conn.execute(
+            f"UPDATE shopping_items SET {', '.join(f'{field} = ?' for field in fields)} "
+            'WHERE id = ? AND list_id = ?',
+            (*(changes[field] for field in fields), item_id, list_id)
+        )
+        if not updated.rowcount:
             return None
 
-        checked = bool(changes.get('checked', item['checked']))
-        color = changes.get('color', item['color'])
-        conn.execute(
-            'UPDATE shopping_items SET checked = ?, color = ? WHERE id = ?',
-            (checked, color, item_id)
-        )
+        item = conn.execute(
+            'SELECT checked, color FROM shopping_items WHERE id = ?',
+            (item_id,)
+        ).fetchone()
         # Increment the revision in the same transaction as the item change.
         conn.execute(
             '''
@@ -225,7 +226,7 @@ def update_item(list_id: str, item_id: int, changes: dict) -> Optional[dict]:
             (list_id,)
         ).fetchone()['revision']
         conn.commit()
-        return {'checked': checked, 'color': color, 'revision': revision}
+        return {'checked': bool(item['checked']), 'color': item['color'], 'revision': revision}
 
 
 def get_list_progress(list_id: str) -> Optional[dict]:

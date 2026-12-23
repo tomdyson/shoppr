@@ -212,7 +212,8 @@ seconds, so a longer silence means the connection has been lost.
           "id": 1,
           "name": "Bananas",
           "quantity": "6",
-          "checked": false
+          "checked": false,
+          "color": null
         }
       ]
     }

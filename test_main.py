@@ -8,6 +8,7 @@ import json
 import os
 import sqlite3
 import tempfile
+from contextlib import contextmanager
 from unittest.mock import Mock, patch, MagicMock
 
 import pytest
@@ -502,6 +503,42 @@ def test_api_color_item(client, temp_db, mock_llm_response):
 
     assert client.put(url, json={"color": None}).status_code == 200
     assert saved() == (True, None)
+
+
+def test_coloring_keeps_a_tick_made_at_the_same_moment(temp_db, monkeypatch):
+    """Someone ticks the item just before a colour change to it is written."""
+    list_id = database.create_shopping_list(
+        [{"name": "Milk", "area": "dairy", "area_order": 3}], "tesco"
+    )
+    item_id = database.get_shopping_list(list_id)["groups"][0]["items"][0]["id"]
+    real_get_db = database.get_db
+
+    class InterruptedConnection:
+        """Lets another shopper's tick in ahead of the first write."""
+        def __init__(self, conn):
+            self.conn = conn
+
+        def execute(self, sql, *args):
+            if sql.split()[0] == "UPDATE":
+                monkeypatch.setattr(database, "get_db", real_get_db)
+                database.update_item(list_id, item_id, {"checked": True})
+                self.execute = self.conn.execute
+            return self.conn.execute(sql, *args)
+
+        def commit(self):
+            self.conn.commit()
+
+    @contextmanager
+    def interrupted_get_db():
+        with real_get_db() as conn:
+            yield InterruptedConnection(conn)
+
+    monkeypatch.setattr(database, "get_db", interrupted_get_db)
+    updated = database.update_item(list_id, item_id, {"color": "blue"})
+
+    assert updated == {"checked": True, "color": "blue", "revision": 2}
+    item = database.get_shopping_list(list_id)["groups"][0]["items"][0]
+    assert (item["checked"], item["color"]) == (True, "blue")
 
 
 def test_colors_survive_edits_and_a_change_of_supermarket(temp_db):
