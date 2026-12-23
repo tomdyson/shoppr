@@ -215,6 +215,61 @@ def test_database_update_shopping_list(temp_db, mock_llm_response):
     assert eggs_item['checked'] is False
 
 
+def test_database_edit_keeps_item_ids(temp_db):
+    """An offline phone's saved ticks are addressed by id, so edits must keep ids."""
+    def item(name, quantity=None, area="dairy", area_order=3):
+        return {"name": name, "quantity": quantity, "area": area, "area_order": area_order}
+
+    def items_by_order(list_id):
+        return [i for g in database.get_shopping_list(list_id)["groups"] for i in g["items"]]
+
+    list_id = database.create_shopping_list(
+        [item("Milk"), item("Eggs"), item("Milk", "oat"), item("Butter")], "tesco"
+    )
+    milk, eggs, oat_milk, butter = items_by_order(list_id)
+    database.update_item_status(list_id, oat_milk["id"], True)
+
+    database.update_shopping_list(
+        list_id, [item("Cheese"), item("milk", "2L"), item("Milk", "oat"), item("Eggs")], {}
+    )
+
+    cheese, new_milk, new_oat_milk, new_eggs = items_by_order(list_id)
+    assert (new_milk["id"], new_milk["name"], new_milk["quantity"]) == (milk["id"], "milk", "2L")
+    assert (new_oat_milk["id"], new_oat_milk["checked"]) == (oat_milk["id"], True)
+    assert new_eggs["id"] == eggs["id"]
+    assert not new_milk["checked"] and not cheese["checked"]
+    assert cheese["id"] not in {milk["id"], eggs["id"], oat_milk["id"], butter["id"]}
+
+    # A tick saved before the edit still lands; one for a removed item does not
+    assert database.update_item_status(list_id, eggs["id"], True) is not None
+    assert database.update_item_status(list_id, butter["id"], True) is None
+
+
+def test_database_edit_matches_duplicate_names_by_quantity(temp_db):
+    """With two items of the same name, the one that stays keeps its own id."""
+    def milk(quantity):
+        return {"name": "Milk", "quantity": quantity, "area": "dairy", "area_order": 3}
+
+    def items(list_id):
+        return [i for g in database.get_shopping_list(list_id)["groups"] for i in g["items"]]
+
+    list_id = database.create_shopping_list([milk("1L"), milk("2L")], "tesco")
+    one_litre, two_litre = items(list_id)
+
+    # Exact matches are claimed before a changed quantity takes what's left
+    database.update_shopping_list(list_id, [milk("3L"), milk("2l ")], {})
+    assert [(i["id"], i["quantity"]) for i in items(list_id)] == [
+        (one_litre["id"], "3L"), (two_litre["id"], "2l ")
+    ]
+
+    database.update_shopping_list(list_id, [milk("2L")], {})
+    assert [i["id"] for i in items(list_id)] == [two_litre["id"]]
+
+    # A tick saved offline for the removed item doesn't land on the other one
+    assert database.update_item_status(list_id, one_litre["id"], True) is None
+    assert not items(list_id)[0]["checked"]
+
+
 # Test 4: API - Process text endpoint
 def test_api_process_text(client, temp_db, mock_llm_response, mock_llm_usage):
     """Test the /api/process endpoint for text input."""

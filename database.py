@@ -255,9 +255,43 @@ def get_list_revision(list_id: str) -> Optional[int]:
         return result['revision']
 
 
+def _match_item_ids(existing_items: List[sqlite3.Row], new_items: List[dict]) -> List[Optional[int]]:
+    """
+    Find which existing item, if any, each new item continues.
+
+    A list can hold two items of the same name, such as 1L and 2L of milk, so
+    items with the same name and quantity are paired first. What is left is
+    paired by name alone, which covers a changed quantity.
+    """
+    def name_and_quantity(item):
+        return item['name'].strip().lower(), str(item['quantity'] or '').strip().lower()
+
+    def name_only(item):
+        return item['name'].strip().lower()
+
+    new_items = [{'name': item['name'], 'quantity': item.get('quantity')} for item in new_items]
+    unmatched = list(existing_items)
+    matched_ids: List[Optional[int]] = [None] * len(new_items)
+
+    for key in (name_and_quantity, name_only):
+        for i, item in enumerate(new_items):
+            if matched_ids[i] is not None:
+                continue
+            match = next((row for row in unmatched if key(row) == key(item)), None)
+            if match is not None:
+                matched_ids[i] = match['id']
+                unmatched.remove(match)
+
+    return matched_ids
+
+
 def update_shopping_list(list_id: str, new_items: List[dict], changes: dict) -> Optional[int]:
     """
-    Update a shopping list with new items while preserving checked status.
+    Update a shopping list with new items, keeping the ids and checked status
+    of items whose names still match.
+
+    Ids must survive an edit: phones that are offline hold ticks to send later,
+    addressed by item id.
 
     Args:
         list_id: The list ID to update
@@ -277,22 +311,26 @@ def update_shopping_list(list_id: str, new_items: List[dict], changes: dict) -> 
         if not list_row:
             return None
 
-        # Get existing items with their checked status
         existing_items = conn.execute('''
-        SELECT name, checked FROM shopping_items WHERE list_id = ?
+        SELECT id, name, quantity FROM shopping_items WHERE list_id = ? ORDER BY item_order
         ''', (list_id,)).fetchall()
+        kept_ids = _match_item_ids(existing_items, new_items)
 
-        # Create a map of item names to checked status (case-insensitive)
-        checked_status = {item['name'].lower(): bool(item['checked']) for item in existing_items}
-
-        # Delete all existing items
-        conn.execute('DELETE FROM shopping_items WHERE list_id = ?', (list_id,))
-
-        # Insert new items, preserving checked status where names match
         for i, item in enumerate(new_items):
-            item_name_lower = item['name'].lower()
-            # Preserve checked status if item existed before
-            was_checked = checked_status.get(item_name_lower, False)
+            if kept_ids[i] is not None:
+                conn.execute('''
+                UPDATE shopping_items
+                SET name = ?, area = ?, area_order = ?, item_order = ?, quantity = ?
+                WHERE id = ?
+                ''', (
+                    item['name'],
+                    item['area'],
+                    item['area_order'],
+                    i,
+                    item.get('quantity'),
+                    kept_ids[i]
+                ))
+                continue
 
             conn.execute('''
             INSERT INTO shopping_items
@@ -305,8 +343,13 @@ def update_shopping_list(list_id: str, new_items: List[dict], changes: dict) -> 
                 item['area_order'],
                 i,
                 item.get('quantity'),
-                was_checked
+                False
             ))
+
+        # Whatever was not matched is no longer on the list
+        for existing in existing_items:
+            if existing['id'] not in kept_ids:
+                conn.execute('DELETE FROM shopping_items WHERE id = ?', (existing['id'],))
 
         # Increment the revision in the same transaction as the list change.
         conn.execute(

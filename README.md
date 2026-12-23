@@ -12,7 +12,8 @@ A mobile-first web app that turns messy shopping lists into organized, store-opt
 - **Shareable lists**: Short 5-character URLs for easy sharing (e.g., `/a3x9k`)
 - **Realtime collaboration**: Checked items and list edits synchronize across connected devices
 - **Progress tracking**: Visual progress bar and item counts
-- **PWA support**: Install on your phone, works offline for saved lists
+- **Works without signal**: Lists you've opened stay available, and ticks are saved on your phone and sent when you're back in touch
+- **PWA support**: Install on your phone
 - **No account required**: Just create and share lists
 
 ## Supported Supermarkets
@@ -188,7 +189,8 @@ Accept: text/event-stream
 
 The stream emits revisioned `list-change` events. Clients can apply
 `item.updated` events directly and reload the list for structural events or a
-gap in the revision sequence.
+gap in the revision sequence. An idle stream sends a `ping` event every 15
+seconds, so a longer silence means the connection has been lost.
 
 ### Response Format
 
@@ -275,6 +277,13 @@ The new `test_advanced.py` suite covers:
 - PDF generation
 - LLM error handling and edge cases
 - Utilities and helper functions
+
+The frontend tests in `sync.test.mjs` cover ticking without signal, error handling and
+the order in which live updates arrive. They need Node 20 or later and nothing installed:
+
+```bash
+npm test
+```
 
 All tests use mocked LLM calls to avoid API costs during testing.
 

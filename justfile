@@ -31,6 +31,11 @@ format:
 lint:
     pylint main.py database.py
 
+# Run all tests (LLM calls are mocked)
+test:
+    OPENROUTER_API_KEY=test pytest test_main.py test_advanced.py
+    npm test
+
 # Build Docker image
 docker-build:
     docker compose build
