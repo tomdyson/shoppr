@@ -216,6 +216,12 @@ class ListEventBroker:
 list_event_broker = ListEventBroker()
 
 
+# Sent on an idle event stream every SSE_PING_SECONDS. index.html treats a stream
+# that has been silent for much longer (STREAM_SILENCE_MS) as a lost connection.
+SSE_PING_SECONDS = 15
+SSE_PING = "event: ping\ndata: {}\n\n"
+
+
 def format_sse_event(event: Dict[str, Any]) -> str:
     """Serialize a list event using the Server-Sent Events wire format."""
     return f"event: list-change\ndata: {json.dumps(event, separators=(',', ':'))}\n\n"
@@ -829,11 +835,13 @@ async def stream_list_events(list_id: str):
 
             while True:
                 try:
-                    event = await asyncio.wait_for(queue.get(), timeout=15)
+                    event = await asyncio.wait_for(queue.get(), timeout=SSE_PING_SECONDS)
                     yield format_sse_event(event)
                 except asyncio.TimeoutError:
                     # Keep proxies and mobile networks from closing an idle stream.
-                    yield ": keepalive\n\n"
+                    # A named event rather than a comment, so the page can tell a
+                    # quiet list from a lost connection.
+                    yield SSE_PING
         finally:
             list_event_broker.unsubscribe(list_id, queue)
 

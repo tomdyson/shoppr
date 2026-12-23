@@ -64,7 +64,9 @@ A mobile-first shopping list app using FastAPI + Vue.js + OpenRouter API for AI-
 
 ### Frontend
 - Single-page Vue.js 2 app in `index.html`
-- PWA with service worker (`sw.js`) for offline support
+- PWA with service worker (`sw.js`) for offline support. It precaches Vue from the CDN, so keep that URL in step with the script tag in `index.html`
+- Ticks go into an outbox (`shoppr.outbox.<list id>` in localStorage) and stay there until the server confirms them; `resync()` sends them, reloads the list and restarts live updates. Only a JSON 404 from the app means a list is gone: anything else counts as being offline
+- Edits must keep the ids of items that stay on the list (`update_shopping_list()`), because waiting ticks refer to them
 - Tailwind CSS compiled from `src/input.css` → `dist/output.css`
 
 ### Database

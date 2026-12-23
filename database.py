@@ -257,7 +257,11 @@ def get_list_revision(list_id: str) -> Optional[int]:
 
 def update_shopping_list(list_id: str, new_items: List[dict], changes: dict) -> Optional[int]:
     """
-    Update a shopping list with new items while preserving checked status.
+    Update a shopping list with new items, keeping the ids and checked status
+    of items whose names still match.
+
+    Ids must survive an edit: phones that are offline hold ticks to send later,
+    addressed by item id.
 
     Args:
         list_id: The list ID to update
@@ -277,22 +281,31 @@ def update_shopping_list(list_id: str, new_items: List[dict], changes: dict) -> 
         if not list_row:
             return None
 
-        # Get existing items with their checked status
         existing_items = conn.execute('''
-        SELECT name, checked FROM shopping_items WHERE list_id = ?
+        SELECT id, name FROM shopping_items WHERE list_id = ? ORDER BY item_order
         ''', (list_id,)).fetchall()
 
-        # Create a map of item names to checked status (case-insensitive)
-        checked_status = {item['name'].lower(): bool(item['checked']) for item in existing_items}
+        # Ids by item name (case-insensitive). A name can appear more than once.
+        unmatched_ids = {}
+        for existing in existing_items:
+            unmatched_ids.setdefault(existing['name'].lower(), []).append(existing['id'])
 
-        # Delete all existing items
-        conn.execute('DELETE FROM shopping_items WHERE list_id = ?', (list_id,))
-
-        # Insert new items, preserving checked status where names match
         for i, item in enumerate(new_items):
-            item_name_lower = item['name'].lower()
-            # Preserve checked status if item existed before
-            was_checked = checked_status.get(item_name_lower, False)
+            matching_ids = unmatched_ids.get(item['name'].lower())
+            if matching_ids:
+                conn.execute('''
+                UPDATE shopping_items
+                SET name = ?, area = ?, area_order = ?, item_order = ?, quantity = ?
+                WHERE id = ?
+                ''', (
+                    item['name'],
+                    item['area'],
+                    item['area_order'],
+                    i,
+                    item.get('quantity'),
+                    matching_ids.pop(0)
+                ))
+                continue
 
             conn.execute('''
             INSERT INTO shopping_items
@@ -305,8 +318,13 @@ def update_shopping_list(list_id: str, new_items: List[dict], changes: dict) -> 
                 item['area_order'],
                 i,
                 item.get('quantity'),
-                was_checked
+                False
             ))
+
+        # Whatever was not matched is no longer on the list
+        for item_ids in unmatched_ids.values():
+            for item_id in item_ids:
+                conn.execute('DELETE FROM shopping_items WHERE id = ?', (item_id,))
 
         # Increment the revision in the same transaction as the list change.
         conn.execute(

@@ -264,6 +264,12 @@
                     </select>
                 </div>
 
+                <!-- Out of touch with the server -->
+                <div v-if="offlineMessage" role="status"
+                    class="no-print sticky top-0 z-10 my-2 p-2 rounded bg-amber-100 text-slate-700 text-sm">
+                    {{ offlineMessage }}
+                </div>
+
                 <!-- Shopping list items grouped by area -->
                 <div v-if="groups.length"
                     class="shopping-list my-3 text-lg font-mono text-white bg-rose-300 pt-2 px-2 pb-1 rounded leading-normal">
@@ -279,12 +285,18 @@
                             <input type="checkbox" :id="'item-' + item.id" :checked="item.checked"
                                 @change="toggleItem(item)"
                                 class="mr-2 h-4 w-4 rounded border-gray-300 text-rose-400 focus:ring-rose-300 cursor-pointer">
-                            <span :class="{'line-through': item.checked }" class="leading-tight">
+                            <span :class="{'line-through': item.checked }" class="leading-tight flex-1 min-w-0">
                                 <span class="block">
                                     <span v-if="isItemAdded(item.name)" class="text-xs mr-1">+</span>{{ item.name }}<span v-if="item.quantity" class="text-rose-100 text-sm ml-1">({{
                                         item.quantity }})</span>
                                 </span>
                             </span>
+                            <svg v-if="isWaitingToSend(item)" class="no-print shrink-0 ml-2 mt-0.5 h-5 w-5" viewBox="0 0 20 20"
+                                fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" role="img"
+                                aria-label="Waiting to send">
+                                <circle cx="10" cy="10" r="7.5" />
+                                <path d="M10 6v4.5l3 1.5" />
+                            </svg>
                         </label>
                     </div>
                 </div>
@@ -438,6 +450,27 @@
         const IMAGE_MAX_DIMENSION = 2048;
         const IMAGE_JPEG_QUALITY = 0.85;
 
+        // Sync timings. The server pings an idle event stream every 15 seconds
+        // (SSE_PING_SECONDS in main.py), so a longer silence means a lost connection.
+        const REQUEST_TIMEOUT_MS = 8000;
+        const SLOW_SEND_MS = 2000;
+        const STREAM_SILENCE_MS = 40000;
+        const RETRY_MIN_MS = 1000;
+        const RETRY_MAX_MS = 30000;
+
+        // Lists are deleted from the server after 28 days (cleanup.py), so older
+        // copies saved on this device are no use.
+        const SAVED_LIST_MAX_AGE_MS = 28 * 24 * 60 * 60 * 1000;
+
+        // Thrown when the server gave no usable answer, as opposed to refusing a
+        // request. reason is 'signal' or 'server'.
+        class ConnectionError extends Error {
+            constructor(reason) {
+                super(`No answer (${reason})`);
+                this.reason = reason;
+            }
+        }
+
         new Vue({
             el: '#app',
             data: {
@@ -474,9 +507,12 @@
                 // Realtime synchronization state
                 listRevision: 0,
                 eventSource: null,
-                isRefreshing: false,
-                refreshQueued: false,
-                pendingMutations: new Map(),
+                isResyncing: false,
+                resyncQueued: false,
+                outbox: {},  // Ticks the server hasn't confirmed: {itemId: {checked}}
+                offlineReason: '',  // '' while in touch, else 'signal' or 'server'
+                lastContact: 0,  // When the server last answered (ms)
+                isSendSlow: false,
                 syncClientId: Math.random().toString(36).slice(2, 7),
                 syncDebug: new URLSearchParams(window.location.search).get('debug-sync') === '1',
 
@@ -510,6 +546,16 @@
                 progressPercent() {
                     if (this.totalCount === 0) return 0;
                     return Math.round((this.checkedCount / this.totalCount) * 100);
+                },
+                offlineMessage() {
+                    if (!this.offlineReason) return '';
+                    const cause = this.offlineReason === 'server' ? "Shoppr isn't responding" : 'No signal';
+                    const since = this.lastContact ? ` since ${this.formatTime(this.lastContact)}` : '';
+                    const waiting = Object.keys(this.outbox).length;
+                    const saved = waiting
+                        ? `${waiting} ${waiting === 1 ? 'change' : 'changes'} saved here, ready to send.`
+                        : 'Keep ticking, it all saves here.';
+                    return `${cause}${since}. ${saved}`;
                 },
                 shareUrl() {
                     return `${window.location.origin}/${this.listId}`;
@@ -555,6 +601,22 @@
                         localRevision: this.listRevision,
                         ...details
                     });
+                },
+
+                formatTime(ms) {
+                    const date = new Date(ms);
+                    const time = { hour: '2-digit', minute: '2-digit' };
+                    return date.toDateString() === new Date().toDateString()
+                        ? date.toLocaleTimeString([], time)
+                        : date.toLocaleString([], { day: 'numeric', month: 'short', ...time });
+                },
+
+                describeError(error, fallback) {
+                    // fetch rejects with a TypeError when it can't reach the server
+                    if (error instanceof TypeError) {
+                        return 'No signal. Please try again when you have a connection.';
+                    }
+                    return error.message || fallback;
                 },
 
                 formatCost(val) {
@@ -604,7 +666,7 @@
 
                     } catch (error) {
                         console.error('Error:', error);
-                        this.errorMessage = error.message || 'Something went wrong. Please try again.';
+                        this.errorMessage = this.describeError(error, 'Something went wrong. Please try again.');
                     } finally {
                         this.isLoading = false;
                         this.loadingMessage = '';
@@ -620,34 +682,41 @@
                     return null;
                 },
 
-                showList(data, updateUrl = true) {
-                    if (this.listId !== data.list_id) {
+                // savedAt is set when data is this device's saved copy, not a server response
+                showList(data, updateUrl = true, savedAt = null) {
+                    const isSameList = this.listId === data.list_id && this.isViewMode;
+                    if (!isSameList) {
                         this.disconnectFromListEvents();
+                        this.listRevision = 0;
+                        this.outbox = this.readStorage(`shoppr.outbox.${data.list_id}`) || {};
                     }
                     this.listId = data.list_id;
                     this.supermarket = data.supermarket;
                     this.supermarketDisplay = data.supermarket_display;
 
-                    // Apply pending local mutations to snapshot items so in-flight
-                    // checks are not accidentally reverted by an older snapshot.
-                    if (data.groups && this.pendingMutations) {
-                        for (const group of data.groups) {
-                            for (const item of group.items) {
-                                if (this.pendingMutations.has(item.id)) {
-                                    item.checked = this.pendingMutations.get(item.id);
-                                }
-                            }
+                    // Ticks still waiting to be sent win over the server's older view
+                    for (const group of data.groups) {
+                        for (const item of group.items) {
+                            const waiting = this.outbox[item.id];
+                            if (waiting) item.checked = waiting.checked;
                         }
                     }
 
                     this.groups = data.groups;
-                    this.meta = data.meta || null;
+                    this.meta = data.meta || (isSameList ? this.meta : null);
                     this.listRevision = Math.max(this.listRevision, data.revision || 0);
                     this.isViewMode = true;
+                    if (savedAt) {
+                        this.lastContact = savedAt;
+                    } else {
+                        this.markContact();
+                    }
                     this.syncLog('snapshot applied', {
                         snapshotRevision: data.revision,
                         itemCount: data.groups.reduce((count, group) => count + group.items.length, 0)
                     });
+
+                    this.saveList();
 
                     // Select first unchecked item if none selected or selection is invalid
                     if (!this.selectedItemId || !this.findItem(this.selectedItemId)) {
@@ -665,89 +734,277 @@
                         window.history.pushState({}, '', `/${data.list_id}`);
                     }
 
-                    this.connectToListEvents();
+                    if (!savedAt) this.connectToListEvents();
                 },
 
-                async loadList(listId, updateUrl = false) {
-                    try {
-                        this.syncLog('snapshot requested', { requestedListId: listId });
-                        const response = await fetch(`/api/list/${listId}`);
-                        if (!response.ok) {
-                            throw new Error('List not found');
-                        }
-                        const data = await response.json();
-                        this.syncLog('snapshot received', {
-                            requestedListId: listId,
-                            snapshotRevision: data.revision
-                        });
-                        this.showList(data, updateUrl);
-                        return true;
-                    } catch (error) {
-                        console.error('Error loading list:', error);
-                        this.disconnectFromListEvents();
-                        // Redirect to home if list not found
-                        window.history.pushState({}, '', '/');
-                        return false;
+                // Open a list from its URL: show the saved copy at once, then catch up
+                async openList(listId) {
+                    const saved = this.readStorage(`shoppr.list.${listId}`);
+                    if (saved) {
+                        this.showList(saved.data, false, saved.savedAt);
+                    }
+                    this.listId = listId;
+                    await this.resync();
+                    if (this.offlineReason && !this.isViewMode) {
+                        this.errorMessage = "This list can't be opened without a connection. " +
+                            "It will open when you're back online.";
                     }
                 },
 
-                async toggleItem(item) {
-                    const itemId = item.id;
-                    const previousChecked = item.checked;
-                    const requestedChecked = !item.checked;
+                async fetchList() {
+                    const listId = this.listId;
+                    this.syncLog('snapshot requested');
+                    const { ok, data } = await this.request(`/api/list/${listId}`);
+                    if (this.listId !== listId) return;
 
-                    // Optimistically update item in active groups array
-                    const targetItem = this.findItem(itemId) || item;
-                    targetItem.checked = requestedChecked;
+                    if (!ok) {
+                        // The server answered, and the list is gone
+                        this.syncLog('list not found');
+                        this.forgetList(listId);
+                        this.newList();
+                        return;
+                    }
 
-                    this.pendingMutations.set(itemId, requestedChecked);
-                    this.syncLog('mutation requested', {
-                        itemId: itemId,
-                        checked: requestedChecked
-                    });
+                    this.markContact();
+                    if (this.isViewMode && data.revision < this.listRevision) {
+                        // A live event overtook this snapshot
+                        this.syncLog('snapshot ignored: older than local', { snapshotRevision: data.revision });
+                        return;
+                    }
+                    if (!this.isViewMode) this.errorMessage = '';
+                    this.showList(data, false);
+                },
 
+                // Send a JSON request with a timeout, since requests on a weak signal can
+                // hang. Throws ConnectionError unless the app itself answered: a proxy or
+                // a shop's wifi login page can reply too, but not with JSON.
+                async request(url, options = {}) {
+                    const controller = new AbortController();
+                    const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+                    let response;
+                    let text;
                     try {
-                        const response = await fetch(`/api/list/${this.listId}/item/${itemId}`, {
-                            method: 'PUT',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ checked: requestedChecked })
-                        });
-                        if (!response.ok) {
-                            throw new Error('Failed to update item');
-                        }
-                        const data = await response.json();
-                        const revision = Number(data.revision);
-                        this.syncLog('mutation response received', {
-                            itemId: itemId,
-                            checked: requestedChecked,
-                            responseRevision: revision
-                        });
-
-                        // Ensure active item in this.groups retains requested status
-                        const currentItem = this.findItem(itemId);
-                        if (currentItem) {
-                            currentItem.checked = requestedChecked;
-                        }
-
-                        this.listRevision = Math.max(this.listRevision, revision);
-
-                        if (revision > this.listRevision + 1) {
-                            this.syncLog('mutation response found revision gap; refreshing', {
-                                itemId: itemId,
-                                responseRevision: revision,
-                                expectedRevision: this.listRevision
-                            });
-                            await this.refreshList();
-                        }
+                        response = await fetch(url, { ...options, signal: controller.signal });
+                        text = await response.text();
                     } catch (error) {
-                        // Revert on failure
-                        const currentItem = this.findItem(itemId) || item;
-                        currentItem.checked = previousChecked;
-                        console.error('Error updating item:', error);
-                        this.errorMessage = 'Could not update the item. The list has been refreshed.';
-                        await this.refreshList();
+                        throw new ConnectionError('signal');
                     } finally {
-                        this.pendingMutations.delete(itemId);
+                        clearTimeout(timer);
+                    }
+
+                    let data;
+                    try {
+                        data = JSON.parse(text);
+                    } catch (error) {
+                        throw new ConnectionError('server');
+                    }
+                    if (response.status >= 500 || response.status === 408 || response.status === 429) {
+                        throw new ConnectionError('server');
+                    }
+                    return { ok: response.ok, data };
+                },
+
+                async toggleItem(item) {
+                    // The tick is saved here first and stays in the outbox until the
+                    // server confirms it, so losing signal never undoes it.
+                    item.checked = !item.checked;
+                    this.$set(this.outbox, item.id, { checked: item.checked });
+                    this.saveOutbox();
+                    this.saveList();
+                    this.syncLog('tick saved', { itemId: item.id, checked: item.checked });
+
+                    if (this.offlineReason) {
+                        await this.resync();
+                        return;
+                    }
+                    try {
+                        if (await this.flushOutbox()) await this.resync();
+                    } catch (error) {
+                        this.goOffline(error);
+                    }
+                },
+
+                // Send waiting ticks. Resolves to true if the list needs refreshing.
+                flushOutbox() {
+                    if (!this.flushPromise) {
+                        this.flushPromise = this.sendOutbox().finally(() => {
+                            this.flushPromise = null;
+                        });
+                    }
+                    return this.flushPromise;
+                },
+
+                async sendOutbox() {
+                    let needsRefresh = false;
+
+                    while (this.listId) {
+                        const listId = this.listId;
+                        const itemId = Object.keys(this.outbox)[0];
+                        if (!itemId) break;
+                        const entry = this.outbox[itemId];
+
+                        const slowTimer = setTimeout(() => { this.isSendSlow = true; }, SLOW_SEND_MS);
+                        let result;
+                        try {
+                            result = await this.request(`/api/list/${listId}/item/${itemId}`, {
+                                method: 'PUT',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({ checked: entry.checked })
+                            });
+                        } finally {
+                            clearTimeout(slowTimer);
+                            this.isSendSlow = false;
+                        }
+                        if (this.listId !== listId) continue;
+                        this.markContact();
+
+                        // Leave it queued if the item was tapped again meanwhile
+                        if (this.outbox[itemId] === entry) {
+                            this.$delete(this.outbox, itemId);
+                            this.saveOutbox();
+                        }
+
+                        if (!result.ok) {
+                            // The item was removed from the list
+                            this.syncLog('tick refused', { itemId });
+                            needsRefresh = true;
+                            continue;
+                        }
+
+                        const revision = Number(result.data.revision);
+                        this.syncLog('tick confirmed', { itemId, responseRevision: revision });
+                        if (revision === this.listRevision + 1) {
+                            this.listRevision = revision;
+                        } else if (revision > this.listRevision) {
+                            // Someone else's change came first and hasn't been seen here
+                            needsRefresh = true;
+                        }
+                    }
+
+                    this.saveList();
+                    return needsRefresh;
+                },
+
+                markContact() {
+                    this.lastContact = Date.now();
+                    this.offlineReason = '';
+                },
+
+                goOffline(error) {
+                    if (!(error instanceof ConnectionError)) throw error;
+                    this.offlineReason = navigator.onLine === false ? 'signal' : error.reason;
+                    this.syncLog('out of touch', { reason: this.offlineReason });
+                    this.scheduleRetry();
+                },
+
+                scheduleRetry() {
+                    if (this.retryTimer || !this.listId) return;
+                    this.retryTimer = setTimeout(() => {
+                        this.retryTimer = null;
+                        this.resync();
+                    }, this.retryDelay);
+                    this.retryDelay = Math.min(this.retryDelay * 2, RETRY_MAX_MS);
+                },
+
+                // Bring this device and the server back into step: send waiting ticks,
+                // load the current list and make sure live updates are on.
+                async resync() {
+                    if (!this.listId) return;
+                    if (this.isResyncing) {
+                        this.resyncQueued = true;
+                        return;
+                    }
+                    this.isResyncing = true;
+                    clearTimeout(this.retryTimer);
+                    this.retryTimer = null;
+                    try {
+                        do {
+                            this.resyncQueued = false;
+                            await this.flushOutbox();
+                            if (this.listId) await this.fetchList();
+                        } while (this.listId && (this.resyncQueued || Object.keys(this.outbox).length));
+                        this.connectToListEvents();
+                    } catch (error) {
+                        this.goOffline(error);
+                    } finally {
+                        this.isResyncing = false;
+                    }
+                },
+
+                // After a sleep or a network change the old stream can look open but be dead
+                reconnect() {
+                    if (!this.listId) return;
+                    this.disconnectFromListEvents();
+                    this.resync();
+                },
+
+                checkStreamIsAlive() {
+                    if (!this.isViewMode || this.offlineReason || document.hidden) return;
+                    if (Date.now() - this.lastContact > STREAM_SILENCE_MS) {
+                        this.syncLog('event stream silent; reconnecting');
+                        this.reconnect();
+                    }
+                },
+
+                // Device storage. It can be unavailable (private mode, blocked site data),
+                // in which case ticks still wait in memory while the page is open.
+                readStorage(key) {
+                    try {
+                        return JSON.parse(window.localStorage.getItem(key));
+                    } catch (e) {
+                        return null;
+                    }
+                },
+
+                writeStorage(key, value) {
+                    try {
+                        if (value === null) {
+                            window.localStorage.removeItem(key);
+                        } else {
+                            window.localStorage.setItem(key, JSON.stringify(value));
+                        }
+                    } catch (e) {
+                        this.syncLog('storage unavailable');
+                    }
+                },
+
+                saveOutbox() {
+                    const isEmpty = !Object.keys(this.outbox).length;
+                    this.writeStorage(`shoppr.outbox.${this.listId}`, isEmpty ? null : this.outbox);
+                },
+
+                saveList() {
+                    if (!this.isViewMode) return;
+                    this.writeStorage(`shoppr.list.${this.listId}`, {
+                        savedAt: this.lastContact,
+                        data: {
+                            list_id: this.listId,
+                            supermarket: this.supermarket,
+                            supermarket_display: this.supermarketDisplay,
+                            groups: this.groups
+                        }
+                    });
+                },
+
+                forgetList(listId) {
+                    this.writeStorage(`shoppr.list.${listId}`, null);
+                    this.writeStorage(`shoppr.outbox.${listId}`, null);
+                },
+
+                forgetExpiredLists() {
+                    let keys = [];
+                    try {
+                        keys = Object.keys(window.localStorage);
+                    } catch (e) {
+                        return;
+                    }
+                    for (const key of keys) {
+                        const match = key.match(/^shoppr\.list\.(.+)$/);
+                        if (!match) continue;
+                        const saved = this.readStorage(key);
+                        if (!saved || Date.now() - saved.savedAt > SAVED_LIST_MAX_AGE_MS) {
+                            this.forgetList(match[1]);
+                        }
                     }
                 },
 
@@ -936,9 +1193,10 @@
 
                 newList() {
                     this.disconnectFromListEvents();
-                    if (this.pendingMutations) {
-                        this.pendingMutations.clear();
-                    }
+                    clearTimeout(this.retryTimer);
+                    this.retryTimer = null;
+                    this.outbox = {};  // Unsent ticks stay in storage for when the list is reopened
+                    this.offlineReason = '';
                     this.isViewMode = false;
                     this.listId = null;
                     this.groups = [];
@@ -1024,7 +1282,7 @@
                         this.showList(data, false);
                     } catch (error) {
                         console.error('Supermarket change error:', error);
-                        this.errorMessage = error.message || 'Failed to change supermarket';
+                        this.errorMessage = this.describeError(error, 'Failed to change supermarket');
                     } finally {
                         this.isRecategorising = false;
                         this.recategorisingLabel = '';
@@ -1070,9 +1328,7 @@
                         const data = await response.json();
 
                         // Update the list
-                        this.groups = data.groups;
-                        this.meta = data.meta || null;
-                        this.listRevision = Math.max(this.listRevision, data.revision || 0);
+                        this.showList(data, false);
 
                         // Store changes for highlighting
                         this.lastChanges = data.changes;
@@ -1084,7 +1340,7 @@
 
                         // The edit response describes this mutation, while a
                         // fresh read also includes any concurrent changes.
-                        await this.refreshList();
+                        await this.resync();
 
                         // Auto-hide changes after 10 seconds
                         setTimeout(() => {
@@ -1094,10 +1350,14 @@
 
                     } catch (error) {
                         console.error('Edit error:', error);
-                        this.errorMessage = error.message || 'Failed to update list';
+                        this.errorMessage = this.describeError(error, 'Failed to update list');
                     } finally {
                         this.isEditLoading = false;
                     }
+                },
+
+                isWaitingToSend(item) {
+                    return !!this.outbox[item.id] && (!!this.offlineReason || this.isSendSlow);
                 },
 
                 isItemAdded(itemName) {
@@ -1112,17 +1372,26 @@
 
                 connectToListEvents() {
                     if (!this.listId || typeof EventSource === 'undefined') return;
-                    if (this.eventSource) return;
+                    if (this.eventSource && this.eventSource.readyState !== EventSource.CLOSED) return;
 
                     const source = new EventSource(`/api/list/${this.listId}/events`);
-                    source.addEventListener('list-change', (event) => this.handleListEvent(event));
+                    source.addEventListener('list-change', (event) => {
+                        this.handleStreamContact();
+                        this.handleListEvent(event);
+                    });
+                    source.addEventListener('ping', () => {
+                        this.handleStreamContact();
+                        this.saveList();
+                    });
                     source.onopen = () => this.syncLog('event stream opened');
                     source.onerror = () => {
-                        // EventSource reconnects automatically. The connected
-                        // event carries a revision so missed changes are caught up.
+                        // EventSource retries dropped connections itself, but gives up
+                        // for good on an error response. Resyncing covers both, and
+                        // finds out whether we are offline.
                         this.syncLog('event stream disconnected; reconnecting', {
                             readyState: source.readyState
                         });
+                        if (this.eventSource === source) this.scheduleRetry();
                     };
                     this.eventSource = source;
                     this.syncLog('event stream connecting');
@@ -1134,6 +1403,12 @@
                         this.eventSource.close();
                         this.eventSource = null;
                     }
+                },
+
+                handleStreamContact() {
+                    const wasOffline = !!this.offlineReason;
+                    this.markContact();
+                    if (wasOffline) this.resync();
                 },
 
                 handleListEvent(message) {
@@ -1158,11 +1433,12 @@
                     }
 
                     if (event.type === 'connected') {
+                        this.retryDelay = RETRY_MIN_MS;
                         if (revision > this.listRevision) {
                             this.syncLog('connected revision is newer; refreshing', {
                                 eventRevision: revision
                             });
-                            this.refreshList();
+                            this.resync();
                         } else {
                             this.syncLog('connected revision up-to-date');
                         }
@@ -1180,7 +1456,7 @@
                             eventRevision: revision,
                             expectedRevision: this.listRevision + 1
                         });
-                        this.refreshList();
+                        this.resync();
                         return;
                     }
 
@@ -1191,13 +1467,14 @@
                                 eventRevision: revision,
                                 itemId: event.item_id
                             });
-                            this.refreshList();
+                            this.resync();
                             return;
                         }
-                        if (!this.pendingMutations || !this.pendingMutations.has(event.item_id)) {
+                        if (!this.outbox[event.item_id]) {
                             item.checked = event.checked;
                         }
                         this.listRevision = revision;
+                        this.saveList();
                         this.syncLog('item event applied', {
                             eventRevision: revision,
                             itemId: event.item_id,
@@ -1206,34 +1483,20 @@
                         return;
                     }
 
-                    // Structural changes replace item IDs, so load the complete
-                    // canonical state. Future add/remove events can be applied here.
+                    // Structural changes add, remove and move items, so load the
+                    // complete canonical state.
                     this.syncLog('structural event received; refreshing', {
                         eventType: event.type,
                         eventRevision: revision
                     });
-                    this.refreshList();
-                },
-
-                async refreshList() {
-                    if (!this.listId) return;
-                    if (this.isRefreshing) {
-                        this.refreshQueued = true;
-                        this.syncLog('refresh queued');
-                        return;
-                    }
-                    this.isRefreshing = true;
-                    this.syncLog('refresh started');
-                    try {
-                        do {
-                            this.refreshQueued = false;
-                            await this.loadList(this.listId, false);
-                        } while (this.refreshQueued && this.listId);
-                    } finally {
-                        this.isRefreshing = false;
-                        this.syncLog('refresh finished');
-                    }
+                    this.resync();
                 }
+            },
+            created() {
+                // Bookkeeping that nothing renders, so it needn't be reactive
+                this.flushPromise = null;
+                this.retryTimer = null;
+                this.retryDelay = RETRY_MIN_MS;
             },
             mounted() {
                 this.selectedSupermarket = this.rememberedSupermarket();
@@ -1241,9 +1504,20 @@
                 // Check if we're on a list page (5-char alphanumeric slug)
                 const path = window.location.pathname;
                 const match = path.match(/^\/([a-z0-9]{5})$/);
+                this.forgetExpiredLists();
                 if (match) {
-                    this.loadList(match[1]);
+                    this.openList(match[1]);
                 }
+
+                // Catch up as soon as the phone is unlocked or back in signal
+                document.addEventListener('visibilitychange', () => {
+                    if (!document.hidden) this.reconnect();
+                });
+                window.addEventListener('online', () => this.reconnect());
+                window.addEventListener('offline', () => {
+                    if (this.listId) this.goOffline(new ConnectionError('signal'));
+                });
+                setInterval(() => this.checkStreamIsAlive(), 5000);
 
                 // Handle paste event globally
                 document.addEventListener('paste', (e) => {
