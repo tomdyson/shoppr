@@ -1,0 +1,133 @@
+{
+  "_notes": "Hand-labelled from prompts/*.md, before any model was scored. 'a|b' means either area is acceptable (the prompt rules conflict or are silent). recategorise: item name -> area. parse: free text -> items; 'match' finds the item in the output, 'clean' is what a tidy name looks like, 'quantity' lists accepted values (null = none).",
+  "recategorise": [
+    {"id": "generic-short", "supermarket": null, "items": {
+      "Fish": "meat", "Beer": "alcohol", "Wine": "alcohol", "Newspaper": "other"}},
+    {"id": "asda-short", "supermarket": "asda", "items": {
+      "Milk": "dairy", "Bread": "bakery", "Ginger beer": "drinks", "Rich Tea": "snacks", "Nappies": "baby"}},
+    {"id": "tesco-weekly", "supermarket": "tesco", "items": {
+      "Semi-skimmed milk": "dairy", "Free range eggs": "dairy", "Mature cheddar": "dairy", "Salted butter": "dairy",
+      "Greek yogurt": "dairy", "Chilled orange juice": "dairy", "Bananas": "produce", "Basil": "produce",
+      "Spinach": "produce", "Carrots": "produce", "Red onions": "produce", "Chicken thighs": "meat",
+      "Smoked salmon": "meat", "Houmous": "deli", "Olives": "deli", "Wholemeal bread": "bakery",
+      "Pitta bread": "bakery", "Basmati rice": "pantry|world_foods", "Chopped tomatoes": "pantry", "Coconut milk": "world_foods",
+      "Thai green curry paste": "world_foods", "Egg noodles": "world_foods", "Porridge oats": "breakfast",
+      "Marmalade": "breakfast", "Crisps": "snacks", "Digestive biscuits": "snacks", "Dark chocolate": "confectionery",
+      "Earl Grey": "tea_coffee", "Frozen peas": "frozen", "Fish fingers": "frozen", "Washing-up liquid": "household",
+      "Toilet roll": "household", "Toothpaste": "health_beauty", "Ibuprofen": "health_beauty", "Cat food": "pet"}},
+    {"id": "tesco-brands", "supermarket": "tesco", "items": {
+      "Fairy Liquid": "household", "Oatly": "dairy", "Weetabix": "breakfast", "PG Tips": "tea_coffee",
+      "Hobnobs": "snacks", "Maltesers": "confectionery", "Ribena": "drinks", "Magnums": "frozen",
+      "Andrex": "household", "Lurpak": "dairy", "Whiskas": "pet", "Calpol": "health_beauty|baby",
+      "Peroni": "alcohol", "Philadelphia": "dairy", "Marmite": "breakfast|pantry", "Finest sourdough": "bakery"}},
+    {"id": "sainsburys-traps", "supermarket": "sainsburys", "items": {
+      "Butter beans": "pantry", "Peanut butter": "breakfast|pantry", "Cream crackers": "snacks", "Baby potatoes": "produce",
+      "Baby wipes": "baby", "Dog biscuits": "pet", "Fish sauce": "world_foods", "Hot chocolate": "tea_coffee",
+      "Toilet Duck": "household", "Cat litter": "pet", "Mince pies": "bakery", "Halloumi": "dairy",
+      "Tulips": "produce", "Fresh tagliatelle": "deli", "Dried tagliatelle": "pantry", "Taste the Difference sausages": "meat",
+      "Tinned tuna": "pantry", "Vitamin C tablets": "health_beauty", "Apple juice (long life)": "drinks", "Frozen prawns": "frozen"}},
+    {"id": "waitrose-dinner-party", "supermarket": "waitrose", "items": {
+      "Dill": "produce", "Banana shallots": "produce", "Limes": "produce", "Savoy cabbage": "produce",
+      "Pomegranate seeds": "produce", "Comice pears": "produce", "Sea bass fillets": "meat", "Clams": "meat",
+      "Streaky bacon": "meat", "Comté from the cheese counter": "dairy", "Crème fraîche": "dairy", "Double cream": "dairy",
+      "Parma ham": "deli", "Taramasalata": "deli", "Cheese biscuits": "snacks", "Balsamic vinegar": "pantry",
+      "Cumin seeds": "pantry", "Dijon mustard": "pantry", "Miso paste": "world_foods", "Champagne": "alcohol",
+      "Tonic water": "drinks", "Ground coffee": "tea_coffee", "After Eights": "confectionery", "Vanilla ice cream": "frozen",
+      "Baguette": "bakery", "Candles": "household|other", "Napkins": "household"}},
+    {"id": "aldi-mixed", "supermarket": "aldi", "items": {
+      "Coconut milk": "pantry", "Soy sauce": "pantry", "Naan bread": "bakery", "Fresh pizza": "deli",
+      "Frozen pizza": "frozen", "Chilled lasagne": "deli", "Salad bag": "produce", "Camping chair": "other",
+      "Newspaper": "other", "Tortilla wraps": "bakery|pantry", "Guinness": "alcohol", "Honey": "breakfast",
+      "Salted peanuts": "snacks", "Plasters": "health_beauty", "Bin bags": "household", "Smoothie (chilled)": "dairy"}},
+    {"id": "lidl-mixed", "supermarket": "lidl", "items": {
+      "Croissants": "bakery", "Salami slices": "deli", "Noodles": "pantry", "Curry paste": "pantry",
+      "Gouda": "dairy", "Mango": "produce", "Frozen mango chunks": "frozen", "Drill bits": "other",
+      "Prosecco": "alcohol", "Squash": "drinks|produce", "Instant coffee": "tea_coffee", "Shower gel": "health_beauty",
+      "Laundry tablets": "household", "Dog food": "pet"}},
+    {"id": "morrisons-mixed", "supermarket": "morrisons", "items": {
+      "Pork pie": "deli", "Lamb chops": "meat", "Haddock from the fishmonger": "meat", "Tzatziki": "deli",
+      "Poppadoms": "world_foods|snacks", "Tahini": "world_foods", "Baked beans": "pantry", "Granola": "breakfast",
+      "Popcorn": "snacks", "Sparkling water": "drinks", "Oat milk": "dairy", "Burger buns": "bakery",
+      "Fresh coriander": "produce", "Dried oregano": "pantry", "Sun cream": "health_beauty", "Frozen chips": "frozen"}},
+    {"id": "ms-treats", "supermarket": "ms", "items": {
+      "Percy Pigs": "confectionery", "Chicken tikka ready meal": "ready_meals", "Egg mayo sandwich": "ready_meals", "Tiramisu dessert": "ready_meals",
+      "Fresh ravioli": "deli", "Hummus": "deli", "Crisps": "pantry", "Shortbread": "pantry|bakery",
+      "Cornflakes": "pantry", "Tea bags": "pantry", "Raspberry jam": "pantry", "Coconut milk": "pantry",
+      "Colin the Caterpillar cake": "bakery", "Roses": "produce", "Fresh orange juice": "dairy", "Rosé": "alcohol",
+      "Frozen Yorkshire puddings": "frozen", "Salmon fillets": "meat", "Hand soap": "health_beauty|household", "Still water": "drinks"}},
+    {"id": "generic-recipe", "supermarket": null, "items": {
+      "Minced beef": "meat", "Onions": "produce", "Garlic cloves": "produce", "Fresh long green chillies": "produce",
+      "Dried ancho chillies": "pantry", "Rock salt": "pantry", "Mexican oregano": "pantry", "Dark muscovado sugar": "pantry",
+      "Cooked kidney beans": "pantry", "Sour cream": "dairy", "Corn tortillas": "pantry|bakery", "Avocados": "produce",
+      "Black coffee": "tea_coffee", "Vegetable oil": "pantry"}}
+  ],
+  "parse": [
+    {"id": "simple-and", "supermarket": null, "text": "fish and butter and clams and beer", "items": [
+      {"match": "fish", "area": "meat"}, {"match": "butter", "area": "dairy"},
+      {"match": "clams", "area": "meat"}, {"match": "beer", "area": "alcohol"}]},
+    {"id": "tidy-lines", "supermarket": "waitrose", "text": "2L semi-skimmed milk\n6 free range eggs\n1 loaf sourdough bread\n500g cheddar cheese\n1 bag of apples\n250g salted butter\n1 tub greek yogurt", "items": [
+      {"match": "milk", "clean": "semi.skimmed milk", "quantity": ["2l"], "area": "dairy"},
+      {"match": "eggs", "clean": "free.range eggs|eggs", "quantity": ["6"], "area": "dairy"},
+      {"match": "sourdough", "clean": "sourdough( bread| loaf)?", "quantity": ["1loaf", "1"], "area": "bakery"},
+      {"match": "cheddar", "clean": "cheddar( cheese)?", "quantity": ["500g"], "area": "dairy"},
+      {"match": "apples", "clean": "apples", "quantity": ["1bag"], "area": "produce"},
+      {"match": "butter", "clean": "salted butter", "quantity": ["250g"], "area": "dairy"},
+      {"match": "yog", "clean": "greek yogh?urt", "quantity": ["1tub"], "area": "dairy"}]},
+    {"id": "plain-lines", "supermarket": "tesco", "text": "milk\nbananas\nbasmati rice\nfrozen peas\nsourdough\nsoy sauce\ncrisps\nwine\nbread\nbin bags\ntoothpaste\ndog food", "items": [
+      {"match": "milk", "area": "dairy"}, {"match": "bananas", "area": "produce"}, {"match": "rice", "area": "pantry|world_foods"},
+      {"match": "peas", "area": "frozen"}, {"match": "sourdough", "area": "bakery"}, {"match": "soy", "area": "world_foods|pantry"},
+      {"match": "crisps", "area": "snacks"}, {"match": "wine", "area": "alcohol"}, {"match": "^bread", "area": "bakery"},
+      {"match": "bin", "area": "household"}, {"match": "toothpaste", "area": "health_beauty"}, {"match": "dog", "area": "pet"}]},
+    {"id": "messy-notes", "supermarket": "sainsburys", "text": "- milk semi skimmed x2\n* brocoli\n- toms (cherry)\n- 2 x tins chopped tomatos\n- loo roll 9 pack\n- chicken breasts, about 600g\n- salt and vinegar crisps\n- something for pudding - ice cream?", "items": [
+      {"match": "milk", "clean": "semi.skimmed milk", "quantity": ["2"], "area": "dairy"},
+      {"match": "broc", "clean": "broccoli", "area": "produce"},
+      {"match": "^toms|cherry", "clean": "cherry tomatoes", "area": "produce"},
+      {"match": "chopped", "clean": "chopped tomatoes|tinned chopped tomatoes", "quantity": ["2", "2tins"], "area": "pantry"},
+      {"match": "loo|toilet", "clean": "(loo|toilet) rolls?", "quantity": ["9pack", "9"], "area": "household"},
+      {"match": "chicken", "clean": "chicken breasts?", "quantity": ["600g", "about600g", "~600g"], "area": "meat"},
+      {"match": "crisps", "clean": "salt (and|&) vinegar crisps", "area": "snacks"},
+      {"match": "ice cream", "clean": "ice cream", "area": "frozen"}]},
+    {"id": "message-prose", "supermarket": "aldi", "text": "Hi love, can you pick up some milk and a couple of baguettes on the way home? We also need nappies (size 4), and if they have nice strawberries get those too. Oh and don't forget the mac and cheese for the kids!", "items": [
+      {"match": "milk", "clean": "milk", "area": "dairy"},
+      {"match": "baguette", "clean": "baguettes?", "quantity": ["2", "acouple", "couple", "acoupleof"], "area": "bakery"},
+      {"match": "napp", "clean": "nappies( \\(?size 4\\)?)?|size 4 nappies", "quantity": [null, "size4"], "area": "baby"},
+      {"match": "strawb", "clean": "strawberries", "area": "produce"},
+      {"match": "mac", "clean": "(mac|macaroni) (and|&|n) cheese", "area": "deli|pantry"}]},
+    {"id": "recipe-ingredients", "supermarket": null, "text": "Chilli (serves 10)\n3 tbsp vegetable oil\n3kg minced beef\n6 onions, finely chopped\n15 cloves garlic, crushed\n3 tsp cumin seeds, toasted\n6 tbsp dark muscovado sugar\n1.2kg cooked kidney beans, drained\n2 limes, juiced\nsmall bunch fresh coriander, to serve", "items": [
+      {"match": "oil", "clean": "vegetable oil", "quantity": ["3tbsp", "3tablespoons"], "area": "pantry"},
+      {"match": "beef", "clean": "minced beef|beef mince", "quantity": ["3kg"], "area": "meat"},
+      {"match": "onion", "clean": "onions", "quantity": ["6"], "area": "produce"},
+      {"match": "garlic", "clean": "garlic( cloves)?", "quantity": ["15cloves", "15"], "area": "produce"},
+      {"match": "cumin", "clean": "cumin seeds", "quantity": ["3tsp", "3teaspoons"], "area": "pantry"},
+      {"match": "sugar|muscovado", "clean": "dark muscovado sugar", "quantity": ["6tbsp", "6tablespoons"], "area": "pantry"},
+      {"match": "kidney", "clean": "(cooked )?kidney beans", "quantity": ["1.2kg"], "area": "pantry"},
+      {"match": "lime", "clean": "limes", "quantity": ["2"], "area": "produce"},
+      {"match": "coriander", "clean": "(fresh )?coriander", "quantity": ["smallbunch", "1smallbunch", "1bunch"], "area": "produce"}]},
+    {"id": "comma-list", "supermarket": "ms", "text": "percy pigs, 2 bottles rose, prawn sandwich, tea bags, cornflakes, bunch of tulips, 4 salmon fillets, fresh orange juice 1L, frozen peas", "items": [
+      {"match": "percy", "area": "confectionery"},
+      {"match": "ros[eé]", "clean": "ros[eé]( wine)?", "quantity": ["2bottles", "2"], "area": "alcohol"},
+      {"match": "sandwich", "area": "ready_meals"}, {"match": "tea", "area": "pantry"}, {"match": "cornflakes", "area": "pantry"},
+      {"match": "tulip", "clean": "tulips", "quantity": ["bunch", "1bunch", "abunch"], "area": "produce"},
+      {"match": "salmon", "clean": "salmon fillets", "quantity": ["4"], "area": "meat"},
+      {"match": "orange", "clean": "fresh orange juice|orange juice", "quantity": ["1l"], "area": "dairy"},
+      {"match": "peas", "area": "frozen"}]},
+    {"id": "long-weekly", "supermarket": "morrisons", "text": "apples\nbananas x6\nbag of spinach\n3 peppers\ncarrots 1kg\npotatoes\nwholemeal loaf\nbagels\nmilk 4 pints\neggs x12\ncheddar\nnatural yoghurt 500g\nbutter\nchicken thighs 1kg\nsausages\ncod fillets x2\npork pie\nhoumous\npasta 500g\ntinned tomatoes x4\ncoconut milk\nkidney beans\nporridge oats\njam\nginger nuts\ndark chocolate\norange squash\nteabags\nred wine\nfish fingers\nkitchen roll\nshampoo", "items": [
+      {"match": "apples", "area": "produce"}, {"match": "bananas", "quantity": ["6"], "area": "produce"},
+      {"match": "spinach", "clean": "spinach", "quantity": ["bag", "1bag", "abag"], "area": "produce"},
+      {"match": "peppers", "quantity": ["3"], "area": "produce"}, {"match": "carrots", "quantity": ["1kg"], "area": "produce"},
+      {"match": "potatoes", "area": "produce"},
+      {"match": "wholemeal", "clean": "wholemeal (loaf|bread|bread loaf)", "quantity": [null, "1", "1loaf"], "area": "bakery"},
+      {"match": "bagels", "area": "bakery"},
+      {"match": "^milk", "quantity": ["4pints"], "area": "dairy"}, {"match": "eggs", "quantity": ["12"], "area": "dairy"},
+      {"match": "cheddar", "clean": "cheddar( cheese)?", "area": "dairy"}, {"match": "yogh?urt", "quantity": ["500g"], "area": "dairy"},
+      {"match": "^butter", "area": "dairy"}, {"match": "thighs", "quantity": ["1kg"], "area": "meat"},
+      {"match": "sausages", "area": "meat"}, {"match": "cod", "quantity": ["2"], "area": "meat"},
+      {"match": "pork pie", "area": "deli"}, {"match": "houm|humm", "area": "deli"},
+      {"match": "pasta", "quantity": ["500g"], "area": "pantry"},
+      {"match": "tomatoes", "clean": "tinned tomatoes", "quantity": ["4", "4tins"], "area": "pantry"},
+      {"match": "coconut", "area": "world_foods"}, {"match": "kidney", "area": "pantry"}, {"match": "oats", "area": "breakfast"},
+      {"match": "jam", "area": "breakfast"}, {"match": "ginger", "area": "snacks"}, {"match": "chocolate", "area": "confectionery"},
+      {"match": "squash", "area": "drinks"}, {"match": "tea", "area": "tea_coffee"}, {"match": "wine", "area": "alcohol"},
+      {"match": "fish fingers", "area": "frozen"}, {"match": "kitchen", "area": "household"}, {"match": "shampoo", "area": "health_beauty"}]}
+  ]
+}

@@ -42,3 +42,7 @@ docker-run:
 # Clean generated files
 clean:
     rm -rf dist/ node_modules/ __pycache__/ *.db
+
+# Compare models on the eval dataset (real, paid API calls)
+eval:
+    python evals/run_evals.py

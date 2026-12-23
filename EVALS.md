@@ -1,4 +1,37 @@
-# Shoppr Evaluation (Evals) Harness Plan
+# Shoppr Evals
+
+## Decision models vs the current LLM calls (22 December 2026)
+
+Run with `just eval` (real API calls, about $0.17 and 40 seconds). Code is in `evals/`; the baseline calls `main.py`'s own functions. Labels in `evals/dataset.json` were written by Claude from the `prompts/` rules before scoring and have not been reviewed by a person. Five repeats.
+
+**Changing supermarket** (`recategorise_items_with_llm`): 11 lists, 187 items
+
+| System | Right area | Median | Slowest | $ per 1,000 lists |
+| --- | --- | --- | --- | --- |
+| Current: `gemini-3.5-flash-lite` | 100% | 1.09s | 1.90s | 0.97 |
+| `gemini-2.5-flash-lite` | 99.5% | 0.97s | 1.96s | 0.17 |
+| `google/gemini-decision-2` | 99.5% | 0.41s | 0.80s | 0.38 |
+| `typesafe/jev-1.16` | 98.9% | 0.37s | 0.65s | 0.13 |
+
+The gaps are one or two items out of 187, so treat accuracy as equal.
+
+**Creating a list from text** (`process_items_with_llm`): 8 lists, 86 items
+
+| System | Items found | Right area | Right quantity | Tidy name | Invented items | Median | $ per 1,000 lists |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Current: `gemini-3.5-flash-lite` | 100% | 99.3% | 99.8% | 100% | 0 | 0.97s | 0.93 |
+| Code parsing + `gemini-decision-2` | 96.5% | 94.2% | 94.2% | 88.4% | 9 per run | 0.41s | 0.28 |
+| LLM parsing + `gemini-decision-2` | 100% | 100% | 100% | 99.8% | 0 | 1.39s | 0.88 |
+
+Decision models can't write text, so something else has to tidy names and extract quantities. Plain code fails on messages, recipes and typos; keeping the LLM for that step makes the whole thing slower.
+
+## Typed instructions alongside photos (23 December 2026)
+
+`TYPED_INSTRUCTIONS_RULE` in `main.py` is only added to the prompt when there is both typed text and a photo. Adding an instruction rule to every list caused small slips on plain lists (across 15 repeats, one run dropped an item, one shifted several areas by a line, and "bunch"/"bag" quantities were missed more often), so plain lists keep the original prompt.
+
+---
+
+# Original harness plan
 
 This document outlines the design and implementation plan for Shoppr's automated Evaluation (Evals) Harness. The framework leverages historical production inputs (`raw_input` and `input_type` stored in SQLite) to measure, benchmark, and optimize list generation, categorization accuracy, and OCR performance.
 
