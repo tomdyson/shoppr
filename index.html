@@ -66,6 +66,13 @@
             padding-bottom: env(safe-area-inset-bottom);
         }
 
+        /* Room to scroll the end of the page clear of the help button */
+        @media screen {
+            #app {
+                padding-bottom: calc(4rem + env(safe-area-inset-bottom));
+            }
+        }
+
         .above-home-indicator {
             margin-bottom: env(safe-area-inset-bottom);
             margin-left: env(safe-area-inset-left);
@@ -1259,6 +1266,7 @@
                 forgetList(listId) {
                     this.writeStorage(`shoppr.list.${listId}`, null);
                     this.writeStorage(`shoppr.view.${listId}`, null);
+                    this.writeStorage(`shoppr.client.${listId}`, null);
                     for (const field of ITEM_FIELDS) {
                         for (const key of this.storageKeys(this.storedChangePrefix(listId, field))) {
                             this.writeStorage(key, null);
@@ -1569,27 +1577,27 @@
                     return key === 'all' || key === (item.color in SPLIT_COLORS ? item.color : 'rest');
                 },
 
+                // Only the changes are added to what's stored, so that a tab with an older
+                // copy doesn't undo a choice made in another tab.
                 updateView(changes) {
+                    const key = `shoppr.view.${this.listId}`;
+                    this.writeStorage(key, { ...(this.readStorage(key) || this.view), ...changes });
                     this.view = { ...this.view, ...changes };
-                    this.writeStorage(`shoppr.view.${this.listId}`, this.view);
                 },
 
                 markShared() {
                     if (this.listId && !this.view.isShared) this.updateView({ isShared: true });
                 },
 
-                // Random per-device id sent with the event stream so the server can
-                // tell a second shopper from this device reconnecting or opening a tab.
-                getDeviceId() {
-                    if (this.deviceId) return this.deviceId;
-                    const stored = this.readStorage('shoppr.deviceId');
-                    if (typeof stored === 'string' && stored) {
-                        this.deviceId = stored;
-                        return stored;
-                    }
-                    const id = Math.random().toString(36).slice(2, 12);
-                    this.writeStorage('shoppr.deviceId', id);
-                    this.deviceId = id;
+                // Sent with the event stream so the server can tell a second shopper from
+                // this device reconnecting or opening another tab. Each list has its own
+                // random id, so that server logs can't link the lists a device opens.
+                getClientId() {
+                    const key = `shoppr.client.${this.listId}`;
+                    const id = this.readStorage(key) || this.clientIds[this.listId] ||
+                        Math.random().toString(36).slice(2, 12);
+                    this.clientIds[this.listId] = id;  // In case storage is unavailable
+                    this.writeStorage(key, id);
                     return id;
                 },
 
@@ -1720,7 +1728,7 @@
                     if (!this.listId || typeof EventSource === 'undefined') return;
                     if (this.eventSource && this.eventSource.readyState !== EventSource.CLOSED) return;
 
-                    const client = encodeURIComponent(this.getDeviceId());
+                    const client = encodeURIComponent(this.getClientId());
                     const source = new EventSource(`/api/list/${this.listId}/events?client=${client}`);
                     source.addEventListener('list-change', (event) => {
                         this.handleStreamContact();
@@ -1853,7 +1861,7 @@
             },
             created() {
                 // Bookkeeping that nothing renders, so it needn't be reactive
-                this.deviceId = null;
+                this.clientIds = {};
                 this.flushPromise = null;
                 this.retryTimer = null;
                 this.retryDelay = RETRY_MIN_MS;

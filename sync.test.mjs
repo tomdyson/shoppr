@@ -201,7 +201,7 @@ test('a list the app says is gone is forgotten', async () => {
     tab.page.resync();
     await tab.reply('GET', 404, { detail: 'Shopping list not found' });
     assert.equal(tab.page.isViewMode, false);
-    assert.deepEqual(Object.keys(tab.storage).filter(key => key !== 'shoppr.deviceId'), []);
+    assert.deepEqual(Object.keys(tab.storage), []);
 });
 
 test("someone else's change to the same item, made after ours, wins", async () => {
@@ -442,7 +442,7 @@ test('forgetting a list clears its waiting colours too', async () => {
     await tab.reply('PUT', 404, { detail: 'Item not found' });
     tab.page.saveChange(tab.page.findItem(EGGS), 'color', 'blue');
     await tab.reply('GET', 404, { detail: 'Shopping list not found' });
-    assert.deepEqual(Object.keys(tab.storage).filter(key => key !== 'shoppr.deviceId'), []);
+    assert.deepEqual(Object.keys(tab.storage), []);
 });
 
 test('Split is not offered during an edit, so it cannot discard one', async () => {
@@ -530,4 +530,33 @@ test('tabs on the same device share one event stream client id, different device
     assert.ok(clientOf(first));
     assert.equal(clientOf(second), clientOf(first));
     assert.notEqual(clientOf(otherDevice), clientOf(first));
+
+    // A new id for each list, so that server logs can't link a device's lists
+    const otherList = openTab(first.storage, '/xyz34');
+    await otherList.reply('GET', 200, { ...snapshot(10), list_id: 'xyz34' });
+    assert.ok(clientOf(otherList));
+    assert.notEqual(clientOf(otherList), clientOf(first));
+    assert.equal(clientOf(await openLoadedTab(10, first.storage)), clientOf(first), 'remembered after a reload');
+
+    // Tabs from before this id existed rewrite the whole view record
+    first.storage.setItem(`shoppr.view.${LIST}`, JSON.stringify({ createdHere: true }));
+    assert.equal(clientOf(await openLoadedTab(10, first.storage)), clientOf(first));
+});
+
+test("learning that a list is shared keeps each tab's own filter", async () => {
+    const colored = () => snapshot(10, { milkColor: 'blue', eggsColor: 'yellow' });
+    const first = openTab();
+    await first.reply('GET', 200, colored());
+    const second = openTab(first.storage);
+    await second.reply('GET', 200, colored());
+    second.page.updateView({ filter: 'yellow' });
+    first.page.updateView({ filter: 'blue' });
+
+    second.streams.at(-1).listeners['list-change']({ data: JSON.stringify({ type: 'list.shared' }) });
+    assert.equal(second.page.activeFilter, 'yellow', "doesn't jump to the other tab's filter");
+
+    const reopened = openTab(first.storage);
+    await reopened.reply('GET', 200, colored());
+    assert.equal(reopened.page.activeFilter, 'blue', 'the last filter chosen is the one saved');
+    assert.ok(reopened.page.view.isShared);
 });
