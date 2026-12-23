@@ -65,14 +65,16 @@ A mobile-first shopping list app using FastAPI + Vue.js + OpenRouter API for AI-
 ### Frontend
 - Single-page Vue.js 2 app in `index.html`
 - PWA with service worker (`sw.js`) for offline support. It precaches Vue from the CDN, so keep that URL in step with the script tag in `index.html`
-- Ticks go into an outbox (`shoppr.outbox.<list id>.<item id>` in localStorage, one key each so tabs don't overwrite each other) and stay there until the server confirms them; `resync()` sends them, reloads the list and restarts live updates. Only the app's own 404 means a list or item is gone: any other failure counts as being offline and keeps the tick
+- Ticks and colours go into an outbox (`shoppr.outbox.<list id>.<item id>` for a tick, `shoppr.outbox-color.<list id>.<item id>` for a colour, in localStorage, one key each so tabs don't overwrite each other) and stay there until the server confirms them; `resync()` sends them, reloads the list and restarts live updates. Only the app's own 404 means a list or item is gone: any other failure counts as being offline and keeps the tick. Tabs can stay open on an older version of the page, so don't change what's stored under an existing prefix
 - Edits must keep the ids of items that stay on the list (`update_shopping_list()`), because waiting ticks refer to them
+- Splitting a list: items have an optional `color`, limited to `SPLIT_COLORS` in `index.html` and `UpdateItemRequest` in `main.py` (keep in step). To keep the app simple for one person, the Split button only shows once the list is shared, was sent by someone else or already has colours (`canSplit`), and filters only once a colour is used
 - `sync.test.mjs` covers this logic. Add a test there when changing how ticks, live events or errors are handled
 - Tailwind CSS compiled from `src/input.css` → `dist/output.css`
 
 ### Database
 - SQLite with two tables: `shopping_lists` and `shopping_items`
 - `shopping_lists` stores `raw_input` (pasted text or OCR text) and `input_type` (`text` / `image`) for prompt optimization analysis
+- `shopping_items.color` is the shopper's share of a split list, or NULL
 - 5-character URL slugs for list sharing
 - Automatic cleanup after 28 days (via `cleanup.py`)
 

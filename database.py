@@ -73,9 +73,15 @@ def init_db():
             item_order INTEGER NOT NULL,
             quantity TEXT,
             checked BOOLEAN DEFAULT FALSE,
+            color TEXT,
             FOREIGN KEY (list_id) REFERENCES shopping_lists (id)
         )
         ''')
+
+        # Ensure the color column exists (migration for existing DBs)
+        cursor = conn.execute('PRAGMA table_info(shopping_items)')
+        if 'color' not in {row[1] for row in cursor.fetchall()}:
+            conn.execute('ALTER TABLE shopping_items ADD COLUMN color TEXT')
 
         conn.execute('''
         CREATE INDEX IF NOT EXISTS idx_items_list_id
@@ -139,7 +145,7 @@ def get_shopping_list(list_id: str) -> Optional[dict]:
 
         # Get all items ordered by area_order then item_order
         items = conn.execute('''
-        SELECT id, name, area, area_order, quantity, checked
+        SELECT id, name, area, area_order, quantity, checked, color
         FROM shopping_items
         WHERE list_id = ?
         ORDER BY area_order, item_order
@@ -159,7 +165,8 @@ def get_shopping_list(list_id: str) -> Optional[dict]:
                 'id': item['id'],
                 'name': item['name'],
                 'quantity': item['quantity'],
-                'checked': bool(item['checked'])
+                'checked': bool(item['checked']),
+                'color': item['color']
             })
 
         # Sort groups by area_order and convert to list
@@ -176,22 +183,35 @@ def get_shopping_list(list_id: str) -> Optional[dict]:
         }
 
 
-def update_item_status(list_id: str, item_id: int, checked: bool) -> Optional[int]:
-    """Update an item's checked status and return the resulting list revision."""
-    with get_db() as conn:
-        # Verify the item belongs to the list
-        item = conn.execute('''
-        SELECT id FROM shopping_items
-        WHERE id = ? AND list_id = ?
-        ''', (item_id, list_id)).fetchone()
+def update_item(list_id: str, item_id: int, changes: dict) -> Optional[dict]:
+    """
+    Change an item's checked status, colour or both.
 
-        if not item:
+    Args:
+        list_id: The list the item belongs to
+        item_id: The item to update
+        changes: New values for 'checked' and/or 'color' (None clears the colour)
+
+    Returns:
+        The item's resulting checked and color, with the list's new revision,
+        or None if the item isn't on the list
+    """
+    with get_db() as conn:
+        # Write only what changed, before reading anything, so that someone else's
+        # change to the item's other field at the same moment is never undone.
+        fields = [field for field in ('checked', 'color') if field in changes]
+        updated = conn.execute(
+            f"UPDATE shopping_items SET {', '.join(f'{field} = ?' for field in fields)} "
+            'WHERE id = ? AND list_id = ?',
+            (*(changes[field] for field in fields), item_id, list_id)
+        )
+        if not updated.rowcount:
             return None
 
-        conn.execute(
-            'UPDATE shopping_items SET checked = ? WHERE id = ?',
-            (checked, item_id)
-        )
+        item = conn.execute(
+            'SELECT checked, color FROM shopping_items WHERE id = ?',
+            (item_id,)
+        ).fetchone()
         # Increment the revision in the same transaction as the item change.
         conn.execute(
             '''
@@ -206,7 +226,7 @@ def update_item_status(list_id: str, item_id: int, checked: bool) -> Optional[in
             (list_id,)
         ).fetchone()['revision']
         conn.commit()
-        return revision
+        return {'checked': bool(item['checked']), 'color': item['color'], 'revision': revision}
 
 
 def get_list_progress(list_id: str) -> Optional[dict]:
@@ -287,8 +307,8 @@ def _match_item_ids(existing_items: List[sqlite3.Row], new_items: List[dict]) ->
 
 def update_shopping_list(list_id: str, new_items: List[dict], changes: dict) -> Optional[int]:
     """
-    Update a shopping list with new items, keeping the ids and checked status
-    of items whose names still match.
+    Update a shopping list with new items, keeping the ids, checked status and
+    colours of items whose names still match.
 
     Ids must survive an edit: phones that are offline hold ticks to send later,
     addressed by item id.

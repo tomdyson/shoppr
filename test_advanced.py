@@ -351,8 +351,8 @@ def test_list_versioning(client, temp_db, mock_list_data):
     item_id = list_data['groups'][0]['items'][0]['id']
 
     # Two same-second updates must still produce distinct versions.
-    assert database.update_item_status(list_id, item_id, True) == 1
-    assert database.update_item_status(list_id, item_id, False) == 2
+    assert database.update_item(list_id, item_id, {"checked": True})["revision"] == 1
+    assert database.update_item(list_id, item_id, {"checked": False})["revision"] == 2
 
     response = client.get(f"/api/list/{list_id}/version")
     assert response.json()["revision"] == 2
@@ -385,6 +385,19 @@ def test_init_db_adds_revision_to_existing_database(temp_db):
 
     assert "revision" in columns
     assert revision == 0
+
+
+def test_init_db_adds_color_to_existing_items(temp_db, mock_list_data):
+    """Lists made before items had colours keep working, with none set."""
+    list_id = database.create_shopping_list(mock_list_data, "tesco")
+    with sqlite3.connect(temp_db) as conn:
+        conn.execute("ALTER TABLE shopping_items DROP COLUMN color")
+
+    database.init_db()
+
+    item = database.get_shopping_list(list_id)["groups"][0]["items"][0]
+    assert item["color"] is None
+    assert database.update_item(list_id, item["id"], {"color": "blue"})["color"] == "blue"
 
 
 def test_list_event_broker_fans_out_and_collapses_backlog():
@@ -462,8 +475,8 @@ def test_multi_tab_live_updates_fanout(client, temp_db):
         event1_tab2 = tab2_queue.get_nowait()
         event2_tab2 = tab2_queue.get_nowait()
 
-        assert event1_tab1 == {"type": "item.updated", "revision": 1, "item_id": item1_id, "checked": True}
-        assert event2_tab1 == {"type": "item.updated", "revision": 2, "item_id": item2_id, "checked": True}
+        assert event1_tab1 == {"type": "item.updated", "revision": 1, "item_id": item1_id, "checked": True, "color": None}
+        assert event2_tab1 == {"type": "item.updated", "revision": 2, "item_id": item2_id, "checked": True, "color": None}
 
         assert event1_tab2 == event1_tab1
         assert event2_tab2 == event2_tab1

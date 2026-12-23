@@ -6,7 +6,7 @@ import re
 import time
 from collections import defaultdict
 from pathlib import Path
-from typing import List, Optional, Dict, Any, Tuple, Set
+from typing import List, Optional, Dict, Any, Literal, Tuple, Set
 from contextlib import asynccontextmanager
 from dotenv import load_dotenv
 from openrouter_client import OpenRouterClient
@@ -14,7 +14,7 @@ from fastapi import FastAPI, HTTPException, Response, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 from weasyprint import HTML
 
 import database
@@ -132,6 +132,7 @@ class ShoppingItem(BaseModel):
     name: str
     quantity: Optional[str] = None
     checked: bool = False
+    color: Optional[str] = None
 
 
 class ItemGroup(BaseModel):
@@ -151,7 +152,17 @@ class ShoppingListResponse(BaseModel):
 
 
 class UpdateItemRequest(BaseModel):
-    checked: bool
+    """A change to one item. Fields left out stay as they are."""
+    checked: bool = False
+    # Which share of a split list the item is in, or None for no colour. Kept in
+    # step with SPLIT_COLORS in index.html.
+    color: Optional[Literal["blue", "yellow", "purple"]] = None
+
+    @model_validator(mode="after")
+    def require_a_change(self):
+        if not self.model_fields_set:
+            raise ValueError("Give checked, color or both")
+        return self
 
 
 class UpdateSupermarketRequest(BaseModel):
@@ -783,21 +794,22 @@ async def get_list(list_id: str):
 
 @app.put("/api/list/{list_id}/item/{item_id}", response_model=ItemUpdateResponse)
 async def update_item(list_id: str, item_id: int, request: UpdateItemRequest):
-    """Update the checked status of an item."""
+    """Update an item's checked status or colour."""
     if not is_valid_slug(list_id):
         raise HTTPException(status_code=400, detail="Invalid list ID format")
 
-    revision = database.update_item_status(list_id, item_id, request.checked)
-    if revision is None:
+    item = database.update_item(list_id, item_id, request.model_dump(exclude_unset=True))
+    if item is None:
         raise HTTPException(status_code=404, detail="Item not found")
 
     list_event_broker.publish(list_id, {
         "type": "item.updated",
-        "revision": revision,
+        "revision": item["revision"],
         "item_id": item_id,
-        "checked": request.checked,
+        "checked": item["checked"],
+        "color": item["color"],
     })
-    return ItemUpdateResponse(success=True, revision=revision)
+    return ItemUpdateResponse(success=True, revision=item["revision"])
 
 
 @app.get("/api/list/{list_id}/version", response_model=ListVersionResponse)

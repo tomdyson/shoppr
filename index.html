@@ -3,7 +3,7 @@
 
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
     <meta name="theme-color" content="#06b1de">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -52,6 +52,55 @@
         /* Emerald highlight for newly added items */
         .item-row.bg-emerald-400 {
             background-color: rgb(52 211 153);
+        }
+
+        /* The page reaches the screen edges (viewport-fit=cover), so keep things clear
+           of the iPhone's home indicator and, in landscape, its camera */
+        body,
+        .bottom-bar {
+            padding-left: env(safe-area-inset-left);
+            padding-right: env(safe-area-inset-right);
+        }
+
+        .bottom-bar {
+            padding-bottom: env(safe-area-inset-bottom);
+        }
+
+        .above-home-indicator {
+            margin-bottom: env(safe-area-inset-bottom);
+            margin-left: env(safe-area-inset-left);
+        }
+
+        /* Colours for splitting a list */
+        .item-row.is-splitting {
+            align-items: center;
+        }
+
+        .split-dot {
+            display: inline-block;
+            flex: none;
+            width: 0.875rem;
+            height: 0.875rem;
+            border-radius: 9999px;
+            border-width: 2px;
+        }
+
+        .split-dot-large {
+            width: 1.625rem;
+            height: 1.625rem;
+        }
+
+        .split-brush {
+            display: grid;
+            flex: none;
+            place-items: center;
+            width: 2.75rem;
+            height: 2.75rem;
+            border-radius: 9999px;
+        }
+
+        .split-brush[aria-pressed="true"] {
+            box-shadow: inset 0 0 0 3px #334155;
         }
 
         kbd {
@@ -270,19 +319,39 @@
                     {{ offlineMessage }}
                 </div>
 
+                <!-- Filters, once any item has a colour -->
+                <div v-if="filters.length && !isSplitting" class="no-print flex flex-wrap gap-2 my-3">
+                    <button v-for="filter in filters" :key="filter.key" type="button"
+                        @click="updateView({ filter: filter.key })" :aria-pressed="String(filter.key === activeFilter)"
+                        class="flex items-center gap-1.5 px-3 py-2 rounded-full text-sm"
+                        :class="filter.key === activeFilter ? 'bg-slate-700 text-white' : 'bg-slate-100'">
+                        <span v-if="splitColors[filter.key]" class="split-dot border-slate-300"
+                            :style="{ backgroundColor: splitColors[filter.key].hex }"></span>
+                        {{ filter.name }} {{ filter.left }}
+                    </button>
+                </div>
+
                 <!-- Shopping list items grouped by area -->
                 <div v-if="groups.length"
                     class="shopping-list my-3 text-lg font-mono text-white bg-rose-300 pt-2 px-2 pb-1 rounded leading-normal">
-                    <div v-for="group in groups" :key="group.area" class="mb-4">
-                        <div class="group-header text-sm text-rose-100 uppercase tracking-wide mb-1">{{
+                    <div v-for="group in visibleGroups" :key="group.area" class="mb-4">
+                        <button v-if="isSplitting" type="button" @click="paintGroup(group)"
+                            class="block w-full text-left py-2 text-sm text-rose-100 uppercase tracking-wide underline decoration-dotted">{{
+                            group.area_display }}</button>
+                        <div v-else class="group-header text-sm text-rose-100 uppercase tracking-wide mb-1">{{
                             group.area_display }}</div>
                         <label v-for="item in group.items" :key="item.id" :for="'item-' + item.id" class="item-row cursor-pointer"
                             :class="{
-                                'bg-rose-400': item.id === selectedItemId,
+                                'is-splitting': isSplitting,
+                                'bg-rose-400': item.id === selectedItemId && !isSplitting,
                                 'bg-emerald-400': isItemAdded(item.name) && item.id !== selectedItemId
                             }"
-                            @click="selectedItemId = item.id">
-                            <input type="checkbox" :id="'item-' + item.id" :checked="item.checked"
+                            @click="isSplitting || (selectedItemId = item.id)">
+                            <button v-if="isSplitting" type="button" :id="'item-' + item.id" @click="paintItem(item)"
+                                :aria-pressed="brush ? String(item.color === brush) : undefined"
+                                class="split-dot split-dot-large border-white mr-2" :class="{ 'border-dashed': !splitColors[item.color] }"
+                                :style="{ backgroundColor: splitColors[item.color] ? splitColors[item.color].hex : 'transparent' }"></button>
+                            <input v-else type="checkbox" :id="'item-' + item.id" :checked="item.checked"
                                 @change="toggleItem(item)"
                                 class="mr-2 h-4 w-4 rounded border-gray-300 text-rose-400 focus:ring-rose-300 cursor-pointer">
                             <span :class="{'line-through': item.checked }" class="leading-tight flex-1 min-w-0">
@@ -291,6 +360,10 @@
                                         item.quantity }})</span>
                                 </span>
                             </span>
+                            <span v-if="splitColors[item.color] && isSplitting" class="sr-only">{{ splitColors[item.color].name }}</span>
+                            <span v-else-if="splitColors[item.color] && activeFilter === 'all'" role="img"
+                                :aria-label="splitColors[item.color].name" class="split-dot border-white ml-2 mt-1"
+                                :style="{ backgroundColor: splitColors[item.color].hex }"></span>
                             <svg v-if="isWaitingToSend(item)" class="no-print shrink-0 ml-2 mt-0.5 h-5 w-5" viewBox="0 0 20 20"
                                 fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" role="img"
                                 aria-label="Waiting to send">
@@ -302,15 +375,22 @@
                 </div>
 
                 <!-- Progress display -->
-                <div id="context" v-if="totalCount > 0"
+                <div id="context" v-if="totalCount > 0 && !isSplitting"
                     class="no-print text-lg pt-2 px-2 pb-1 rounded leading-normal bg-cyan-100 text-cyan-600">
-                    {{ checkedCount }} of {{ totalCount }} items checked
+                    {{ progressMessage }}
                 </div>
 
                 <!-- All done message -->
                 <div v-if="checkedCount === totalCount && totalCount > 0"
                     class="no-print text-lg bg-green-200 font-mono pt-2 px-2 pb-1 rounded leading-normal mt-4">
                     All done! Shopping complete.
+                </div>
+
+                <!-- This share is done, but not the whole list -->
+                <div v-else-if="shareDoneMessage"
+                    class="no-print text-lg bg-green-200 font-mono pt-2 px-2 pb-1 rounded leading-normal mt-4">
+                    {{ shareDoneMessage }}
+                    <button type="button" @click="updateView({ filter: 'all' })" class="block py-1 underline">Show everything</button>
                 </div>
 
                 <!-- Edit textarea (shown when editing) -->
@@ -360,7 +440,7 @@
                 </div>
 
                 <!-- Action buttons -->
-                <div class="flex space-x-2 mt-4 no-print">
+                <div v-if="!isSplitting" class="flex flex-wrap gap-2 mt-4 no-print">
                     <a :href="'/' + listId + '.pdf'" target="_blank"
                         class="hover:opacity-75 cursor-pointer bg-amber-100 px-2 py-1 rounded text-lg text-slate-700 no-underline">
                         Print
@@ -373,6 +453,35 @@
                         class="hover:opacity-75 cursor-pointer bg-green-100 px-2 py-1 rounded text-lg">
                         Share
                     </button>
+                    <button v-if="showSplitButton" type="button" @click="startSplit"
+                        class="hover:opacity-75 cursor-pointer bg-sky-100 px-2 py-1 rounded text-lg">
+                        Split
+                    </button>
+                </div>
+                <div v-if="showSplitHint && !isSplitting" class="no-print mt-3 flex items-start text-sm text-slate-500">
+                    <p>Shopping together? Split the list by colour.</p>
+                    <button type="button" @click="dismissSplitHint" aria-label="Dismiss"
+                        class="px-3 -mt-1 py-1 text-slate-400 hover:text-slate-600">✕</button>
+                </div>
+
+                <!-- Colours to split the list with -->
+                <div v-if="isSplitting" class="no-print h-40"></div>
+                <div v-if="isSplitting" class="no-print bottom-bar fixed bottom-0 inset-x-0 z-10 bg-white border-t border-slate-200">
+                    <div class="max-w-screen-md mx-auto px-4 sm:px-8 py-3">
+                        <p class="text-sm text-slate-500 mb-2">Pick a colour, then tap items or a section name.</p>
+                        <div class="flex items-center gap-2">
+                            <button v-for="(color, key) in splitColors" :key="key" type="button" @click="brush = key"
+                                :aria-label="color.name" :aria-pressed="String(brush === key)" class="split-brush">
+                                <span class="split-dot split-dot-large" :style="{ backgroundColor: color.hex }"></span>
+                            </button>
+                            <button type="button" @click="brush = null" aria-label="No colour"
+                                :aria-pressed="String(brush === null)" class="split-brush">
+                                <span class="split-dot split-dot-large border-dashed border-slate-400"></span>
+                            </button>
+                            <button type="button" @click="finishSplit"
+                                class="ml-auto hover:opacity-75 bg-green-100 px-4 py-2 rounded text-lg">Done</button>
+                        </div>
+                    </div>
                 </div>
 
                 <!-- LLM Token Usage Footer (Debug) -->
@@ -402,7 +511,7 @@
         </div>
 
         <!-- Help button -->
-        <div class="fixed bottom-4 left-4 no-print">
+        <div v-if="!isSplitting" class="above-home-indicator fixed bottom-4 left-4 no-print">
             <button @click="showHelp = !showHelp"
                 class="w-8 h-8 rounded-full bg-slate-200 hover:bg-slate-300 flex items-center justify-center text-slate-600">
                 ?
@@ -411,7 +520,7 @@
 
         <!-- Help overlay -->
         <div v-if="showHelp"
-            class="fixed bottom-16 left-4 p-4 bg-white shadow-lg rounded-lg border border-slate-200 max-w-sm no-print">
+            class="above-home-indicator fixed bottom-16 left-4 p-4 bg-white shadow-lg rounded-lg border border-slate-200 max-w-sm no-print">
             <h3 class="font-bold mb-2">How to Use</h3>
             <div class="text-sm space-y-2">
                 <p>Type or paste your shopping list, upload one or more images of a list, or do both.</p>
@@ -419,6 +528,7 @@
                     e.g. Milk 2L, Bread, 6 eggs, Chicken breast 500g
                 </p>
                 <p>The app will organize items by supermarket section.</p>
+                <p>Shopping with someone? Share the list, then tap Split.</p>
             </div>
         </div>
 
@@ -462,6 +572,17 @@
         // copies saved on this device are no use.
         const SAVED_LIST_MAX_AGE_MS = 28 * 24 * 60 * 60 * 1000;
 
+        // The parts of an item that shoppers change by tapping
+        const ITEM_FIELDS = ['checked', 'color'];
+
+        // Shares of a split list, kept in step with UpdateItemRequest in main.py. They
+        // differ in lightness as well as hue, for people who can't tell some hues apart.
+        const SPLIT_COLORS = {
+            blue: { name: 'Blue', hex: '#2563eb' },
+            yellow: { name: 'Yellow', hex: '#fde047' },
+            purple: { name: 'Purple', hex: '#581c87' }
+        };
+
         // Thrown when the server gave no usable answer, as opposed to refusing a
         // request. reason is 'signal' or 'server'.
         class ConnectionError extends Error {
@@ -504,12 +625,19 @@
                 lastChanges: null,  // {added: [], removed: [], kept: []}
                 showChanges: false,
 
+                // Splitting a list between shoppers
+                splitColors: SPLIT_COLORS,
+                isSplitting: false,
+                brush: 'blue',  // Colour being applied, or null to clear
+                view: {},  // This device's view of the list: {createdHere, isShared, filter}
+                splitHintSeen: false,
+
                 // Realtime synchronization state
                 listRevision: 0,
                 eventSource: null,
                 isResyncing: false,
                 resyncQueued: false,
-                outbox: {},  // Ticks the server hasn't confirmed, by item id: see saveTick()
+                outbox: {},  // Changes the server hasn't confirmed: see saveChange()
                 offlineReason: '',  // '' while in touch, else 'signal' or 'server'
                 lastContact: 0,  // When the server last answered (ms)
                 isSendSlow: false,
@@ -546,6 +674,58 @@
                 progressPercent() {
                     if (this.totalCount === 0) return 0;
                     return Math.round((this.checkedCount / this.totalCount) * 100);
+                },
+                allItems() {
+                    return this.groups.flatMap(group => group.items);
+                },
+                usedColors() {
+                    return Object.keys(SPLIT_COLORS).filter(color => this.allItems.some(i => i.color === color));
+                },
+                // Someone shopping alone never needs to split a list, so Split appears once
+                // it's shared. A list that wasn't created here was sent by someone else.
+                canSplit() {
+                    return !!this.view.isShared || !this.view.createdHere || this.usedColors.length > 0;
+                },
+                // Not during an edit, which Split would discard
+                showSplitButton() {
+                    return this.canSplit && !this.isEditing;
+                },
+                showSplitHint() {
+                    return this.showSplitButton && !this.splitHintSeen && !this.usedColors.length;
+                },
+                filters() {
+                    if (!this.usedColors.length) return [];
+                    const keys = ['all', ...this.usedColors];
+                    if (this.allItems.some(item => this.isInFilter(item, 'rest'))) keys.push('rest');
+                    return keys.map(key => ({
+                        key,
+                        name: key === 'all' ? 'All' : key === 'rest' ? 'Rest' : SPLIT_COLORS[key].name,
+                        left: this.allItems.filter(item => !item.checked && this.isInFilter(item, key)).length
+                    }));
+                },
+                activeFilter() {
+                    const isAvailable = this.filters.some(filter => filter.key === this.view.filter);
+                    return isAvailable && !this.isSplitting ? this.view.filter : 'all';
+                },
+                visibleGroups() {
+                    return this.groups
+                        .map(group => ({
+                            ...group,
+                            items: group.items.filter(item => this.isInFilter(item, this.activeFilter))
+                        }))
+                        .filter(group => group.items.length);
+                },
+                progressMessage() {
+                    const items = this.visibleGroups.flatMap(group => group.items);
+                    const kind = { all: '', rest: 'other ' }[this.activeFilter] ?? `${this.activeFilter} `;
+                    return `${items.filter(i => i.checked).length} of ${items.length} ${kind}items checked`;
+                },
+                // Set when this share is finished but the list isn't
+                shareDoneMessage() {
+                    const left = this.totalCount - this.checkedCount;
+                    const share = this.filters.find(filter => filter.key === this.activeFilter);
+                    if (this.activeFilter === 'all' || share.left || !left) return '';
+                    return `${share.key === 'rest' ? 'The rest' : share.name} is done. ${left} left on the full list.`;
                 },
                 offlineMessage() {
                     if (!this.offlineReason) return '';
@@ -663,6 +843,7 @@
                         const data = await response.json();
                         this.rememberSupermarket(data.supermarket);
                         this.showList(data);
+                        this.updateView({ createdHere: true });
 
                     } catch (error) {
                         console.error('Error:', error);
@@ -688,17 +869,22 @@
                     if (!isSameList) {
                         this.disconnectFromListEvents();
                         this.listRevision = 0;
-                        this.outbox = this.readStoredTicks(data.list_id);
+                        this.outbox = this.readStoredChanges(data.list_id);
+                        this.view = this.readStorage(`shoppr.view.${data.list_id}`) || {};
+                        this.isSplitting = false;
                     }
                     this.listId = data.list_id;
                     this.supermarket = data.supermarket;
                     this.supermarketDisplay = data.supermarket_display;
 
-                    // Ticks still waiting to be sent win over the server's older view
+                    // Changes still waiting to be sent win over the server's older view
                     for (const group of data.groups) {
                         for (const item of group.items) {
-                            const waiting = this.outbox[item.id];
-                            if (waiting) item.checked = waiting.checked;
+                            item.color = item.color || null;  // Copies saved before colours existed
+                            for (const field of ITEM_FIELDS) {
+                                const waiting = this.outbox[this.outboxKey(item.id, field)];
+                                if (waiting) item[field] = waiting[field];
+                            }
                         }
                     }
 
@@ -709,6 +895,7 @@
                     if (savedAt) {
                         this.lastContact = savedAt;
                     } else {
+                        this.dropEmptyFilter();
                         this.markContact();
                     }
                     this.syncLog('snapshot applied', {
@@ -776,7 +963,7 @@
 
                 // Resolves to the app's answer, or null if the app says the list or item
                 // doesn't exist. Anything else throws ConnectionError, so that callers only
-                // discard saved ticks on those two outcomes: a proxy or a shop's wifi login
+                // discard saved changes on those two outcomes: a proxy or a shop's wifi login
                 // page can answer too, with any status. isExpected checks a successful
                 // answer's shape. Times out, since requests on a weak signal can hang.
                 async request(url, options, isExpected) {
@@ -805,14 +992,12 @@
                     throw new ConnectionError('server');
                 },
 
-                async toggleItem(item) {
-                    // The tick is saved here first and stays in the outbox until the
-                    // server confirms it, so losing signal never undoes it.
-                    item.checked = !item.checked;
-                    this.saveTick(item);
-                    this.saveList();
-                    this.syncLog('tick saved', { itemId: item.id, checked: item.checked });
+                toggleItem(item) {
+                    this.saveChange(item, 'checked', !item.checked);
+                    return this.sendChanges();
+                },
 
+                async sendChanges() {
                     if (this.offlineReason) {
                         await this.resync();
                         return;
@@ -824,7 +1009,7 @@
                     }
                 },
 
-                // Send waiting ticks. Resolves to true if the list needs refreshing.
+                // Send waiting changes. Resolves to true if the list needs refreshing.
                 flushOutbox() {
                     if (!this.flushPromise) {
                         this.flushPromise = this.sendOutbox().finally(() => {
@@ -839,13 +1024,14 @@
 
                     while (this.listId) {
                         const listId = this.listId;
-                        const itemId = Object.keys(this.outbox)[0];
-                        if (!itemId) break;
-                        const tick = this.outbox[itemId];
+                        const key = Object.keys(this.outbox)[0];
+                        if (!key) break;
+                        const change = this.outbox[key];
+                        const { itemId, field } = this.parseOutboxKey(key);
 
-                        if (tick.isStored && !this.isStoredTick(listId, itemId, tick)) {
+                        if (change.isStored && !this.isStoredChange(listId, key, change)) {
                             // Another tab has sent it, or replaced it with a newer one
-                            this.$delete(this.outbox, itemId);
+                            this.$delete(this.outbox, key);
                             needsRefresh = true;
                             continue;
                         }
@@ -856,37 +1042,37 @@
                             result = await this.request(`/api/list/${listId}/item/${itemId}`, {
                                 method: 'PUT',
                                 headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ checked: tick.checked })
+                                body: JSON.stringify({ [field]: change[field] })
                             }, answer => Number.isInteger(answer.revision));
                         } finally {
                             clearTimeout(slowTimer);
                             this.isSendSlow = false;
                         }
-                        // If the item was tapped again meanwhile, the newer tick stays
-                        if (this.isStoredTick(listId, itemId, tick)) {
-                            this.writeStorage(this.tickKey(listId, itemId), null);
+                        // If the item was tapped again meanwhile, the newer change stays
+                        if (this.isStoredChange(listId, key, change)) {
+                            this.writeStorage(this.storedChangeKey(listId, key), null);
                         }
                         if (this.listId !== listId) continue;
                         this.markContact();
-                        if (this.outbox[itemId] && this.outbox[itemId].id === tick.id) {
-                            this.$delete(this.outbox, itemId);
+                        if (this.outbox[key] && this.outbox[key].id === change.id) {
+                            this.$delete(this.outbox, key);
                         }
 
                         if (!result) {
                             // The item was removed from the list
-                            this.syncLog('tick refused', { itemId });
+                            this.syncLog('change refused', { itemId, field });
                             needsRefresh = true;
                             continue;
                         }
 
                         const { revision } = result;
-                        this.syncLog('tick confirmed', { itemId, responseRevision: revision });
+                        this.syncLog('change confirmed', { itemId, field, responseRevision: revision });
                         if (revision === this.listRevision + 1) {
                             this.listRevision = revision;
                         } else if (revision !== this.listRevision) {
                             // Higher: someone else's change came first and hasn't been seen
                             // here. Lower: later events have arrived, and any for this item
-                            // were held back while our tick was waiting.
+                            // were held back while our change was waiting.
                             needsRefresh = true;
                         }
                     }
@@ -916,7 +1102,7 @@
                     this.retryDelay = Math.min(this.retryDelay * 2, RETRY_MAX_MS);
                 },
 
-                // Bring this device and the server back into step: send waiting ticks,
+                // Bring this device and the server back into step: send waiting changes,
                 // load the current list and make sure live updates are on.
                 async resync() {
                     if (!this.listId) return;
@@ -930,7 +1116,7 @@
                     try {
                         do {
                             this.resyncQueued = false;
-                            this.adoptStoredTicks();
+                            this.adoptStoredChanges();
                             await this.flushOutbox();
                             if (this.listId) await this.fetchList();
                         } while (this.listId && (this.resyncQueued || Object.keys(this.outbox).length));
@@ -957,49 +1143,76 @@
                     }
                 },
 
-                // Each waiting tick is stored under its own key, so that tabs showing the
-                // same list don't overwrite each other's. Its id tells it apart from a later
-                // tick of the same item.
-                tickKey(listId, itemId) {
-                    return `shoppr.outbox.${listId}.${itemId}`;
+                // An item's tick and its colour wait separately, so that changing one never
+                // resends an old value of the other.
+                outboxKey(itemId, field) {
+                    return field === 'checked' ? String(itemId) : `${itemId}.${field}`;
                 },
 
-                saveTick(item) {
-                    const tick = {
+                parseOutboxKey(key) {
+                    const [itemId, field = 'checked'] = key.split('.');
+                    return { itemId: Number(itemId), field };
+                },
+
+                // Each waiting change is stored under its own key, so that tabs showing the
+                // same list don't overwrite each other's. Colours have their own prefix:
+                // tabs opened before colours existed send all of shoppr.outbox as ticks.
+                storedChangePrefix(listId, field) {
+                    return `shoppr.${field === 'checked' ? 'outbox' : 'outbox-color'}.${listId}.`;
+                },
+
+                storedChangeKey(listId, key) {
+                    const { itemId, field } = this.parseOutboxKey(key);
+                    return this.storedChangePrefix(listId, field) + itemId;
+                },
+
+                // Changes are saved here first and stay in the outbox until the server
+                // confirms them, so losing signal never undoes one. The id tells a change
+                // apart from a later one to the same item.
+                saveChange(item, field, value) {
+                    item[field] = value;
+                    const change = {
                         id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
-                        checked: item.checked
+                        [field]: value
                     };
-                    const isStored = this.writeStorage(this.tickKey(this.listId, item.id), tick);
-                    this.$set(this.outbox, item.id, { ...tick, isStored });
+                    const key = this.outboxKey(item.id, field);
+                    const isStored = this.writeStorage(this.storedChangeKey(this.listId, key), change);
+                    this.$set(this.outbox, key, { ...change, isStored });
+                    this.saveList();
+                    this.syncLog('change saved', { itemId: item.id, [field]: value });
                 },
 
-                isStoredTick(listId, itemId, tick) {
-                    const stored = this.readStorage(this.tickKey(listId, itemId));
-                    return !!stored && stored.id === tick.id;
+                isStoredChange(listId, key, change) {
+                    const stored = this.readStorage(this.storedChangeKey(listId, key));
+                    return !!stored && stored.id === change.id;
                 },
 
-                readStoredTicks(listId) {
-                    const ticks = {};
-                    const prefix = this.tickKey(listId, '');
-                    for (const key of this.storageKeys(prefix)) {
-                        const tick = this.readStorage(key);
-                        if (tick) ticks[key.slice(prefix.length)] = { ...tick, isStored: true };
+                readStoredChanges(listId) {
+                    const changes = {};
+                    for (const field of ITEM_FIELDS) {
+                        const prefix = this.storedChangePrefix(listId, field);
+                        for (const storageKey of this.storageKeys(prefix)) {
+                            const change = this.readStorage(storageKey);
+                            const key = this.outboxKey(storageKey.slice(prefix.length), field);
+                            if (change) changes[key] = { ...change, isStored: true };
+                        }
                     }
-                    return ticks;
+                    return changes;
                 },
 
-                // Pick up ticks left waiting by other tabs, which may have been closed
-                adoptStoredTicks() {
-                    for (const [itemId, tick] of Object.entries(this.readStoredTicks(this.listId))) {
-                        if (this.outbox[itemId] && this.outbox[itemId].id === tick.id) continue;
-                        this.$set(this.outbox, itemId, tick);
-                        const item = this.findItem(Number(itemId));
-                        if (item) item.checked = tick.checked;
+                // Pick up changes left waiting by other tabs, which may have been closed
+                adoptStoredChanges() {
+                    for (const [key, change] of Object.entries(this.readStoredChanges(this.listId))) {
+                        if (this.outbox[key] && this.outbox[key].id === change.id) continue;
+                        this.$set(this.outbox, key, change);
+                        const { itemId, field } = this.parseOutboxKey(key);
+                        const item = this.findItem(itemId);
+                        if (item) item[field] = change[field];
                     }
                 },
 
                 // Device storage. It can be unavailable (private mode, blocked site data),
-                // in which case ticks still wait in memory while the page is open.
+                // in which case changes still wait in memory while the page is open.
                 storageKeys(prefix) {
                     try {
                         return Object.keys(window.localStorage).filter(key => key.startsWith(prefix));
@@ -1045,8 +1258,11 @@
 
                 forgetList(listId) {
                     this.writeStorage(`shoppr.list.${listId}`, null);
-                    for (const key of this.storageKeys(this.tickKey(listId, ''))) {
-                        this.writeStorage(key, null);
+                    this.writeStorage(`shoppr.view.${listId}`, null);
+                    for (const field of ITEM_FIELDS) {
+                        for (const key of this.storageKeys(this.storedChangePrefix(listId, field))) {
+                            this.writeStorage(key, null);
+                        }
                     }
                 },
 
@@ -1201,6 +1417,7 @@
                     if (isTouchFirst && typeof navigator.share === 'function') {
                         try {
                             await navigator.share({ title: 'Shoppr shopping list', url });
+                            this.updateView({ isShared: true });
                             return;
                         } catch (err) {
                             if (err.name === 'AbortError') return;
@@ -1208,6 +1425,7 @@
                         }
                     }
 
+                    this.updateView({ isShared: true });
                     this.shareCopyStatus = '';
                     this.showShareModal = true;
                     this.$nextTick(() => {
@@ -1247,7 +1465,7 @@
                     this.disconnectFromListEvents();
                     clearTimeout(this.retryTimer);
                     this.retryTimer = null;
-                    this.outbox = {};  // Unsent ticks stay in storage for when the list is reopened
+                    this.outbox = {};  // Unsent changes stay in storage for when the list is reopened
                     this.offlineReason = '';
                     this.isViewMode = false;
                     this.listId = null;
@@ -1263,6 +1481,8 @@
                     this.lastChanges = null;
                     this.showChanges = false;
                     this.listRevision = 0;
+                    this.view = {};
+                    this.isSplitting = false;
                     window.history.pushState({}, '', '/');
                 },
 
@@ -1284,6 +1504,9 @@
                         }
                         if (this.isEditing) {
                             this.cancelEdit();
+                        }
+                        if (this.isSplitting) {
+                            this.finishSplit();
                         }
                         return;
                     }
@@ -1339,6 +1562,57 @@
                         this.isRecategorising = false;
                         this.recategorisingLabel = '';
                     }
+                },
+
+                // Splitting a list
+                isInFilter(item, key) {
+                    return key === 'all' || key === (item.color in SPLIT_COLORS ? item.color : 'rest');
+                },
+
+                updateView(changes) {
+                    this.view = { ...this.view, ...changes };
+                    this.writeStorage(`shoppr.view.${this.listId}`, this.view);
+                },
+
+                dismissSplitHint() {
+                    this.splitHintSeen = true;
+                    this.writeStorage('shoppr.splitHintSeen', true);
+                },
+
+                startSplit() {
+                    this.dismissSplitHint();
+                    this.isSplitting = true;
+                    this.showHelp = false;
+                },
+
+                finishSplit() {
+                    this.isSplitting = false;
+                    this.dropEmptyFilter();
+                },
+
+                // Once a filter has no items left the full list shows. Forget the filter,
+                // or the view would jump back to it if such an item turned up later. In
+                // Split mode it's kept, since colours are often cleared and put back.
+                dropEmptyFilter() {
+                    if (this.isSplitting || !this.view.filter) return;
+                    if (this.activeFilter !== this.view.filter) this.updateView({ filter: 'all' });
+                },
+
+                // Tapping again with the same colour clears it
+                paintItem(item) {
+                    return this.setColor([item], item.color === this.brush ? null : this.brush);
+                },
+
+                paintGroup(group) {
+                    const isPainted = group.items.every(item => item.color === this.brush);
+                    return this.setColor(group.items, isPainted ? null : this.brush);
+                },
+
+                async setColor(items, color) {
+                    const changing = items.filter(item => item.color !== color);
+                    if (!changing.length) return;
+                    for (const item of changing) this.saveChange(item, 'color', color);
+                    await this.sendChanges();
                 },
 
                 // Edit mode methods
@@ -1409,7 +1683,8 @@
                 },
 
                 isWaitingToSend(item) {
-                    return !!this.outbox[item.id] && (!!this.offlineReason || this.isSendSlow);
+                    return (!!this.offlineReason || this.isSendSlow) &&
+                        ITEM_FIELDS.some(field => this.outbox[this.outboxKey(item.id, field)]);
                 },
 
                 isItemAdded(itemName) {
@@ -1477,7 +1752,8 @@
                         eventType: event.type,
                         eventRevision: revision,
                         itemId: event.item_id,
-                        checked: event.checked
+                        checked: event.checked,
+                        color: event.color
                     });
                     if (!Number.isInteger(revision)) {
                         this.syncLog('event ignored: invalid revision', { eventRevision: event.revision });
@@ -1522,15 +1798,19 @@
                             this.resync();
                             return;
                         }
-                        if (!this.outbox[event.item_id]) {
-                            item.checked = event.checked;
+                        for (const field of ITEM_FIELDS) {
+                            if (field in event && !this.outbox[this.outboxKey(item.id, field)]) {
+                                item[field] = event[field];
+                            }
                         }
+                        this.dropEmptyFilter();
                         this.listRevision = revision;
                         this.saveList();
                         this.syncLog('item event applied', {
                             eventRevision: revision,
                             itemId: event.item_id,
-                            checked: event.checked
+                            checked: event.checked,
+                            color: event.color
                         });
                         return;
                     }
@@ -1552,6 +1832,7 @@
             },
             mounted() {
                 this.selectedSupermarket = this.rememberedSupermarket();
+                this.splitHintSeen = !!this.readStorage('shoppr.splitHintSeen');
 
                 // Check if we're on a list page (5-char alphanumeric slug)
                 const path = window.location.pathname;

@@ -12,6 +12,7 @@ A mobile-first web app that turns messy shopping lists into organized, store-opt
 - **Shareable lists**: Short 5-character URLs for easy sharing (e.g., `/a3x9k`)
 - **Realtime collaboration**: Checked items and list edits synchronize across connected devices
 - **Progress tracking**: Visual progress bar and item counts
+- **Split between shoppers**: Once a list is shared, colour items so each person can filter to their own share
 - **Works without signal**: Lists you've opened stay available, and ticks are saved on your phone and sent when you're back in touch
 - **PWA support**: Install on your phone
 - **No account required**: Just create and share lists
@@ -167,7 +168,7 @@ All images are read in a single vision request and combined into one list. Toget
 GET /api/list/{list_id}
 ```
 
-### Update Item Status
+### Update an Item
 
 ```http
 PUT /api/list/{list_id}/item/{item_id}
@@ -178,7 +179,9 @@ Content-Type: application/json
 }
 ```
 
-The response includes the list's new monotonic `revision`.
+Send `checked`, `color` (`"blue"`, `"yellow"`, `"purple"` or `null`) or both.
+Fields left out stay as they are. The response includes the list's new monotonic
+`revision`.
 
 ### Realtime List Events
 
@@ -209,7 +212,8 @@ seconds, so a longer silence means the connection has been lost.
           "id": 1,
           "name": "Bananas",
           "quantity": "6",
-          "checked": false
+          "checked": false,
+          "color": null
         }
       ]
     }
@@ -278,8 +282,8 @@ The new `test_advanced.py` suite covers:
 - LLM error handling and edge cases
 - Utilities and helper functions
 
-The frontend tests in `sync.test.mjs` cover ticking without signal, error handling and
-the order in which live updates arrive. They need Node 20 or later and nothing installed:
+The frontend tests in `sync.test.mjs` cover ticking without signal, error handling,
+the order in which live updates arrive and splitting a list. They need Node 20 or later and nothing installed:
 
 ```bash
 npm test
