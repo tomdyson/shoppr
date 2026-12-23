@@ -278,6 +278,13 @@ The new `test_advanced.py` suite covers:
 - LLM error handling and edge cases
 - Utilities and helper functions
 
+The frontend tests in `sync.test.mjs` cover ticking without signal, error handling and
+the order in which live updates arrive. They need Node 20 or later and nothing installed:
+
+```bash
+npm test
+```
+
 All tests use mocked LLM calls to avoid API costs during testing.
 
 ### Project Structure

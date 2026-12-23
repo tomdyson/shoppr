@@ -245,6 +245,31 @@ def test_database_edit_keeps_item_ids(temp_db):
     assert database.update_item_status(list_id, butter["id"], True) is None
 
 
+def test_database_edit_matches_duplicate_names_by_quantity(temp_db):
+    """With two items of the same name, the one that stays keeps its own id."""
+    def milk(quantity):
+        return {"name": "Milk", "quantity": quantity, "area": "dairy", "area_order": 3}
+
+    def items(list_id):
+        return [i for g in database.get_shopping_list(list_id)["groups"] for i in g["items"]]
+
+    list_id = database.create_shopping_list([milk("1L"), milk("2L")], "tesco")
+    one_litre, two_litre = items(list_id)
+
+    # Exact matches are claimed before a changed quantity takes what's left
+    database.update_shopping_list(list_id, [milk("3L"), milk("2l ")], {})
+    assert [(i["id"], i["quantity"]) for i in items(list_id)] == [
+        (one_litre["id"], "3L"), (two_litre["id"], "2l ")
+    ]
+
+    database.update_shopping_list(list_id, [milk("2L")], {})
+    assert [i["id"] for i in items(list_id)] == [two_litre["id"]]
+
+    # A tick saved offline for the removed item doesn't land on the other one
+    assert database.update_item_status(list_id, one_litre["id"], True) is None
+    assert not items(list_id)[0]["checked"]
+
+
 # Test 4: API - Process text endpoint
 def test_api_process_text(client, temp_db, mock_llm_response, mock_llm_usage):
     """Test the /api/process endpoint for text input."""

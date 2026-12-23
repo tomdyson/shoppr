@@ -65,8 +65,9 @@ A mobile-first shopping list app using FastAPI + Vue.js + OpenRouter API for AI-
 ### Frontend
 - Single-page Vue.js 2 app in `index.html`
 - PWA with service worker (`sw.js`) for offline support. It precaches Vue from the CDN, so keep that URL in step with the script tag in `index.html`
-- Ticks go into an outbox (`shoppr.outbox.<list id>` in localStorage) and stay there until the server confirms them; `resync()` sends them, reloads the list and restarts live updates. Only a JSON 404 from the app means a list is gone: anything else counts as being offline
+- Ticks go into an outbox (`shoppr.outbox.<list id>.<item id>` in localStorage, one key each so tabs don't overwrite each other) and stay there until the server confirms them; `resync()` sends them, reloads the list and restarts live updates. Only the app's own 404 means a list or item is gone: any other failure counts as being offline and keeps the tick
 - Edits must keep the ids of items that stay on the list (`update_shopping_list()`), because waiting ticks refer to them
+- `sync.test.mjs` covers this logic. Add a test there when changing how ticks, live events or errors are handled
 - Tailwind CSS compiled from `src/input.css` → `dist/output.css`
 
 ### Database
@@ -101,6 +102,9 @@ source .venv/bin/activate
 
 # Run all tests
 OPENROUTER_API_KEY=test pytest test_main.py test_advanced.py -v
+
+# Run the frontend sync tests (Node 20+, nothing to install)
+npm test
 
 # Run specific test
 pytest test_main.py::test_api_process_text -v

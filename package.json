@@ -3,6 +3,7 @@
   "version": "1.0.0",
   "description": "Mobile-first shopping list app",
   "scripts": {
+    "test": "node --test sync.test.mjs",
     "build:css": "tailwindcss -i src/input.css -o dist/output.css --minify",
     "watch:css": "tailwindcss -i src/input.css -o dist/output.css --watch"
   },

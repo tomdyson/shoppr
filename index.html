@@ -509,7 +509,7 @@
                 eventSource: null,
                 isResyncing: false,
                 resyncQueued: false,
-                outbox: {},  // Ticks the server hasn't confirmed: {itemId: {checked}}
+                outbox: {},  // Ticks the server hasn't confirmed, by item id: see saveTick()
                 offlineReason: '',  // '' while in touch, else 'signal' or 'server'
                 lastContact: 0,  // When the server last answered (ms)
                 isSendSlow: false,
@@ -688,7 +688,7 @@
                     if (!isSameList) {
                         this.disconnectFromListEvents();
                         this.listRevision = 0;
-                        this.outbox = this.readStorage(`shoppr.outbox.${data.list_id}`) || {};
+                        this.outbox = this.readStoredTicks(data.list_id);
                     }
                     this.listId = data.list_id;
                     this.supermarket = data.supermarket;
@@ -754,11 +754,10 @@
                 async fetchList() {
                     const listId = this.listId;
                     this.syncLog('snapshot requested');
-                    const { ok, data } = await this.request(`/api/list/${listId}`);
+                    const data = await this.request(`/api/list/${listId}`, {}, list => Array.isArray(list.groups));
                     if (this.listId !== listId) return;
 
-                    if (!ok) {
-                        // The server answered, and the list is gone
+                    if (!data) {
                         this.syncLog('list not found');
                         this.forgetList(listId);
                         this.newList();
@@ -775,10 +774,12 @@
                     this.showList(data, false);
                 },
 
-                // Send a JSON request with a timeout, since requests on a weak signal can
-                // hang. Throws ConnectionError unless the app itself answered: a proxy or
-                // a shop's wifi login page can reply too, but not with JSON.
-                async request(url, options = {}) {
+                // Resolves to the app's answer, or null if the app says the list or item
+                // doesn't exist. Anything else throws ConnectionError, so that callers only
+                // discard saved ticks on those two outcomes: a proxy or a shop's wifi login
+                // page can answer too, with any status. isExpected checks a successful
+                // answer's shape. Times out, since requests on a weak signal can hang.
+                async request(url, options, isExpected) {
                     const controller = new AbortController();
                     const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
                     let response;
@@ -798,18 +799,17 @@
                     } catch (error) {
                         throw new ConnectionError('server');
                     }
-                    if (response.status >= 500 || response.status === 408 || response.status === 429) {
-                        throw new ConnectionError('server');
-                    }
-                    return { ok: response.ok, data };
+                    if (response.ok && data && isExpected(data)) return data;
+                    // FastAPI's own 404s carry a detail message
+                    if (response.status === 404 && data && typeof data.detail === 'string') return null;
+                    throw new ConnectionError('server');
                 },
 
                 async toggleItem(item) {
                     // The tick is saved here first and stays in the outbox until the
                     // server confirms it, so losing signal never undoes it.
                     item.checked = !item.checked;
-                    this.$set(this.outbox, item.id, { checked: item.checked });
-                    this.saveOutbox();
+                    this.saveTick(item);
                     this.saveList();
                     this.syncLog('tick saved', { itemId: item.id, checked: item.checked });
 
@@ -841,7 +841,14 @@
                         const listId = this.listId;
                         const itemId = Object.keys(this.outbox)[0];
                         if (!itemId) break;
-                        const entry = this.outbox[itemId];
+                        const tick = this.outbox[itemId];
+
+                        if (tick.isStored && !this.isStoredTick(listId, itemId, tick)) {
+                            // Another tab has sent it, or replaced it with a newer one
+                            this.$delete(this.outbox, itemId);
+                            needsRefresh = true;
+                            continue;
+                        }
 
                         const slowTimer = setTimeout(() => { this.isSendSlow = true; }, SLOW_SEND_MS);
                         let result;
@@ -849,34 +856,37 @@
                             result = await this.request(`/api/list/${listId}/item/${itemId}`, {
                                 method: 'PUT',
                                 headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ checked: entry.checked })
-                            });
+                                body: JSON.stringify({ checked: tick.checked })
+                            }, answer => Number.isInteger(answer.revision));
                         } finally {
                             clearTimeout(slowTimer);
                             this.isSendSlow = false;
                         }
+                        // If the item was tapped again meanwhile, the newer tick stays
+                        if (this.isStoredTick(listId, itemId, tick)) {
+                            this.writeStorage(this.tickKey(listId, itemId), null);
+                        }
                         if (this.listId !== listId) continue;
                         this.markContact();
-
-                        // Leave it queued if the item was tapped again meanwhile
-                        if (this.outbox[itemId] === entry) {
+                        if (this.outbox[itemId] && this.outbox[itemId].id === tick.id) {
                             this.$delete(this.outbox, itemId);
-                            this.saveOutbox();
                         }
 
-                        if (!result.ok) {
+                        if (!result) {
                             // The item was removed from the list
                             this.syncLog('tick refused', { itemId });
                             needsRefresh = true;
                             continue;
                         }
 
-                        const revision = Number(result.data.revision);
+                        const { revision } = result;
                         this.syncLog('tick confirmed', { itemId, responseRevision: revision });
                         if (revision === this.listRevision + 1) {
                             this.listRevision = revision;
-                        } else if (revision > this.listRevision) {
-                            // Someone else's change came first and hasn't been seen here
+                        } else if (revision !== this.listRevision) {
+                            // Higher: someone else's change came first and hasn't been seen
+                            // here. Lower: later events have arrived, and any for this item
+                            // were held back while our tick was waiting.
                             needsRefresh = true;
                         }
                     }
@@ -920,6 +930,7 @@
                     try {
                         do {
                             this.resyncQueued = false;
+                            this.adoptStoredTicks();
                             await this.flushOutbox();
                             if (this.listId) await this.fetchList();
                         } while (this.listId && (this.resyncQueued || Object.keys(this.outbox).length));
@@ -946,8 +957,57 @@
                     }
                 },
 
+                // Each waiting tick is stored under its own key, so that tabs showing the
+                // same list don't overwrite each other's. Its id tells it apart from a later
+                // tick of the same item.
+                tickKey(listId, itemId) {
+                    return `shoppr.outbox.${listId}.${itemId}`;
+                },
+
+                saveTick(item) {
+                    const tick = {
+                        id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+                        checked: item.checked
+                    };
+                    const isStored = this.writeStorage(this.tickKey(this.listId, item.id), tick);
+                    this.$set(this.outbox, item.id, { ...tick, isStored });
+                },
+
+                isStoredTick(listId, itemId, tick) {
+                    const stored = this.readStorage(this.tickKey(listId, itemId));
+                    return !!stored && stored.id === tick.id;
+                },
+
+                readStoredTicks(listId) {
+                    const ticks = {};
+                    const prefix = this.tickKey(listId, '');
+                    for (const key of this.storageKeys(prefix)) {
+                        const tick = this.readStorage(key);
+                        if (tick) ticks[key.slice(prefix.length)] = { ...tick, isStored: true };
+                    }
+                    return ticks;
+                },
+
+                // Pick up ticks left waiting by other tabs, which may have been closed
+                adoptStoredTicks() {
+                    for (const [itemId, tick] of Object.entries(this.readStoredTicks(this.listId))) {
+                        if (this.outbox[itemId] && this.outbox[itemId].id === tick.id) continue;
+                        this.$set(this.outbox, itemId, tick);
+                        const item = this.findItem(Number(itemId));
+                        if (item) item.checked = tick.checked;
+                    }
+                },
+
                 // Device storage. It can be unavailable (private mode, blocked site data),
                 // in which case ticks still wait in memory while the page is open.
+                storageKeys(prefix) {
+                    try {
+                        return Object.keys(window.localStorage).filter(key => key.startsWith(prefix));
+                    } catch (e) {
+                        return [];
+                    }
+                },
+
                 readStorage(key) {
                     try {
                         return JSON.parse(window.localStorage.getItem(key));
@@ -963,14 +1023,11 @@
                         } else {
                             window.localStorage.setItem(key, JSON.stringify(value));
                         }
+                        return true;
                     } catch (e) {
                         this.syncLog('storage unavailable');
+                        return false;
                     }
-                },
-
-                saveOutbox() {
-                    const isEmpty = !Object.keys(this.outbox).length;
-                    this.writeStorage(`shoppr.outbox.${this.listId}`, isEmpty ? null : this.outbox);
                 },
 
                 saveList() {
@@ -988,22 +1045,17 @@
 
                 forgetList(listId) {
                     this.writeStorage(`shoppr.list.${listId}`, null);
-                    this.writeStorage(`shoppr.outbox.${listId}`, null);
+                    for (const key of this.storageKeys(this.tickKey(listId, ''))) {
+                        this.writeStorage(key, null);
+                    }
                 },
 
                 forgetExpiredLists() {
-                    let keys = [];
-                    try {
-                        keys = Object.keys(window.localStorage);
-                    } catch (e) {
-                        return;
-                    }
-                    for (const key of keys) {
-                        const match = key.match(/^shoppr\.list\.(.+)$/);
-                        if (!match) continue;
+                    const prefix = 'shoppr.list.';
+                    for (const key of this.storageKeys(prefix)) {
                         const saved = this.readStorage(key);
                         if (!saved || Date.now() - saved.savedAt > SAVED_LIST_MAX_AGE_MS) {
-                            this.forgetList(match[1]);
+                            this.forgetList(key.slice(prefix.length));
                         }
                     }
                 },
