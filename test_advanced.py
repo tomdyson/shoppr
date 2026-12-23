@@ -186,7 +186,7 @@ def test_process_multiple_images(client, temp_db, mock_list_data):
 
         assert response.status_code == 200
         mock_ocr.assert_called_once_with(images)
-        mock_process.assert_called_once_with("milk\nbread", "tesco")
+        mock_process.assert_called_once_with("milk\nbread", "tesco", "")
 
         list_id = response.json()["list_id"]
         with database.get_db() as conn:
@@ -196,6 +196,43 @@ def test_process_multiple_images(client, temp_db, mock_list_data):
             ).fetchone()
         assert row["raw_input"] == "milk\nbread"
         assert row["input_type"] == "image"
+
+
+def test_process_image_keeps_typed_text(client, temp_db, mock_list_data):
+    """Test that text typed alongside an image is combined with the OCR text."""
+    with patch("main.ocr_images_with_llm") as mock_ocr, \
+         patch("main.process_items_with_llm") as mock_process:
+        mock_ocr.return_value = ("milk\nbread", {"cost": 0.0002})
+        mock_process.return_value = (mock_list_data, {"cost": 0.0001})
+
+        response = client.post(
+            "/api/process-image",
+            json={"images": ["data:image/png;base64,x"], "text": " bin bags\n2 limes ", "supermarket": "tesco"}
+        )
+
+        assert response.status_code == 200
+        mock_process.assert_called_once_with("milk\nbread", "tesco", "bin bags\n2 limes")
+        with database.get_db() as conn:
+            row = conn.execute(
+                "SELECT raw_input FROM shopping_lists WHERE id = ?", (response.json()["list_id"],)
+            ).fetchone()
+        assert row["raw_input"] == "bin bags\n2 limes\n\nmilk\nbread"
+
+
+def test_typed_instructions_rule_only_sent_with_photos():
+    """Test that plain lists keep the original prompt and photo lists get the extra rule."""
+    reply = ('[{"name": "Milk", "quantity": null, "area": "dairy"}]',
+             {"input_tokens": 1, "output_tokens": 1, "cost": 0.0})
+    with patch.object(main.openrouter_client, "chat_completion", return_value=reply) as mock_chat:
+        main.process_items_with_llm("milk", "tesco")
+        main.process_items_with_llm("milk\nbread", "tesco", "skip the bread")
+
+    plain, combined = [call.kwargs["messages"] for call in mock_chat.call_args_list]
+    assert "TYPED BY THE USER" not in plain[0]["content"]
+    assert plain[1]["content"] == "milk"
+    assert combined[0]["content"].replace(main.TYPED_INSTRUCTIONS_RULE, "") == plain[0]["content"]
+    assert main.TYPED_INSTRUCTIONS_RULE in combined[0]["content"]
+    assert combined[1]["content"] == "TYPED BY THE USER:\nskip the bread\n\nFROM THE PHOTO:\nmilk\nbread"
 
 
 def test_process_image_requires_an_image(client, temp_db):

@@ -402,7 +402,7 @@
             class="fixed bottom-16 left-4 p-4 bg-white shadow-lg rounded-lg border border-slate-200 max-w-sm no-print">
             <h3 class="font-bold mb-2">How to Use</h3>
             <div class="text-sm space-y-2">
-                <p>Type or paste your shopping list, or upload one or more images of a list.</p>
+                <p>Type or paste your shopping list, upload one or more images of a list, or do both.</p>
                 <p class="bg-slate-50 p-2 rounded italic">
                     e.g. Milk 2L, Bread, 6 eggs, Chicken breast 500g
                 </p>
@@ -577,6 +577,7 @@
                                 headers: { 'Content-Type': 'application/json' },
                                 body: JSON.stringify({
                                     images: this.images.map(image => image.dataUrl),
+                                    text: this.inputText.trim() || null,
                                     supermarket: this.selectedSupermarket || null
                                 })
                             });
@@ -870,7 +871,6 @@
                                     continue;
                                 }
                                 this.images.push({ id: ++this.nextImageId, dataUrl });
-                                this.inputText = ''; // Clear text if image is added
                             } catch (error) {
                                 console.error('Image read error:', error);
                                 this.errorMessage = 'Could not read that image. Please try another.';
