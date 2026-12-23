@@ -297,7 +297,7 @@ All tests use mocked LLM calls to avoid API costs during testing.
 shoppr/
 ├── main.py                 # FastAPI application
 ├── database.py             # SQLite database layer
-├── cleanup.py              # Scheduled cleanup script
+├── cleanup.py              # Optional script to delete old lists
 ├── index.html              # Vue.js 2 single-page app
 ├── requirements.txt        # Python dependencies
 ├── package.json            # Node dependencies (Tailwind)
@@ -383,16 +383,15 @@ docker compose up -d
 
 Shopping lists are stored in a Docker volume (`shopping_data`) that persists across container restarts.
 
-### Scheduled Cleanup
+### Old Lists
 
-Shopping lists are automatically deleted after 28 days. Schedule the cleanup script via cron or your deployment platform:
+Shopping lists are kept indefinitely. Nothing deletes them automatically.
+
+To delete lists created more than 28 days ago, run `cleanup.py` in the container. This can't be undone:
 
 ```bash
-# Run daily at 3am
-0 3 * * * python /app/cleanup.py
+python /app/cleanup.py
 ```
-
-In Coolify, add this as a scheduled task pointing to `python /app/cleanup.py`.
 
 ## PWA Installation
 
