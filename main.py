@@ -4,7 +4,7 @@ import json
 import os
 import re
 import time
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from pathlib import Path
 from typing import List, Optional, Dict, Any, Literal, Tuple, Set
 from contextlib import asynccontextmanager
@@ -197,14 +197,38 @@ class ItemUpdateResponse(BaseModel):
 class ListEventBroker:
     """Fan out list-change events to connected clients in this process."""
 
-    def __init__(self, queue_size: int = 100):
+    def __init__(self, queue_size: int = 100, max_tracked_lists: int = 10000):
         self.queue_size = queue_size
+        self.max_tracked_lists = max_tracked_lists
         self.subscribers: Dict[str, Set[asyncio.Queue]] = defaultdict(set)
+        # Maps list_id -> first seen client_id, or None once a second distinct
+        # client has connected (meaning the list is shared).
+        self.list_clients: OrderedDict[str, Optional[str]] = OrderedDict()
 
-    def subscribe(self, list_id: str) -> asyncio.Queue:
+    def subscribe(self, list_id: str, client_id: Optional[str] = None) -> asyncio.Queue:
         queue = asyncio.Queue(maxsize=self.queue_size)
+        became_shared = False
+        if client_id:
+            if list_id not in self.list_clients:
+                self.list_clients[list_id] = client_id
+                if len(self.list_clients) > self.max_tracked_lists:
+                    self.list_clients.popitem(last=False)
+            else:
+                self.list_clients.move_to_end(list_id)
+                first_client = self.list_clients[list_id]
+                if first_client is not None and first_client != client_id:
+                    self.list_clients[list_id] = None
+                    became_shared = True
+        if became_shared:
+            for existing in list(self.subscribers.get(list_id, ())):
+                if not existing.full():
+                    existing.put_nowait({"type": "list.shared"})
         self.subscribers[list_id].add(queue)
         return queue
+
+    def is_shared(self, list_id: str) -> bool:
+        """Return True once more than one distinct client has connected to list_id."""
+        return list_id in self.list_clients and self.list_clients[list_id] is None
 
     def unsubscribe(self, list_id: str, queue: asyncio.Queue) -> None:
         subscribers = self.subscribers.get(list_id)
@@ -827,7 +851,7 @@ async def get_list_version(list_id: str):
 
 
 @app.get("/api/list/{list_id}/events")
-async def stream_list_events(list_id: str):
+async def stream_list_events(list_id: str, client: Optional[str] = None):
     """Stream revisioned changes for one shopping list."""
     if not is_valid_slug(list_id):
         raise HTTPException(status_code=400, detail="Invalid list ID format")
@@ -835,15 +859,20 @@ async def stream_list_events(list_id: str):
     if database.get_list_revision(list_id) is None:
         raise HTTPException(status_code=404, detail="List not found")
 
+    client_id = client.strip()[:64] if client and client.strip() else None
+
     async def event_stream():
-        queue = list_event_broker.subscribe(list_id)
+        queue = list_event_broker.subscribe(list_id, client_id)
         try:
             # Subscribe before reading the revision so an update cannot fall
             # into the gap between the initial snapshot and the live stream.
             revision = database.get_list_revision(list_id)
             if revision is None:
                 return
-            yield format_sse_event({"type": "connected", "revision": revision})
+            connected: Dict[str, Any] = {"type": "connected", "revision": revision}
+            if list_event_broker.is_shared(list_id):
+                connected["shared"] = True
+            yield format_sse_event(connected)
 
             while True:
                 try:

@@ -1574,6 +1574,25 @@
                     this.writeStorage(`shoppr.view.${this.listId}`, this.view);
                 },
 
+                markShared() {
+                    if (this.listId && !this.view.isShared) this.updateView({ isShared: true });
+                },
+
+                // Random per-device id sent with the event stream so the server can
+                // tell a second shopper from this device reconnecting or opening a tab.
+                getDeviceId() {
+                    if (this.deviceId) return this.deviceId;
+                    const stored = this.readStorage('shoppr.deviceId');
+                    if (typeof stored === 'string' && stored) {
+                        this.deviceId = stored;
+                        return stored;
+                    }
+                    const id = Math.random().toString(36).slice(2, 12);
+                    this.writeStorage('shoppr.deviceId', id);
+                    this.deviceId = id;
+                    return id;
+                },
+
                 dismissSplitHint() {
                     this.splitHintSeen = true;
                     this.writeStorage('shoppr.splitHintSeen', true);
@@ -1701,7 +1720,8 @@
                     if (!this.listId || typeof EventSource === 'undefined') return;
                     if (this.eventSource && this.eventSource.readyState !== EventSource.CLOSED) return;
 
-                    const source = new EventSource(`/api/list/${this.listId}/events`);
+                    const client = encodeURIComponent(this.getDeviceId());
+                    const source = new EventSource(`/api/list/${this.listId}/events?client=${client}`);
                     source.addEventListener('list-change', (event) => {
                         this.handleStreamContact();
                         this.handleListEvent(event);
@@ -1747,6 +1767,12 @@
                         return;
                     }
 
+                    if (event.type === 'list.shared') {
+                        this.syncLog('list shared');
+                        this.markShared();
+                        return;
+                    }
+
                     const revision = Number(event.revision);
                     this.syncLog('event received', {
                         eventType: event.type,
@@ -1762,6 +1788,7 @@
 
                     if (event.type === 'connected') {
                         this.retryDelay = RETRY_MIN_MS;
+                        if (event.shared) this.markShared();
                         if (revision > this.listRevision) {
                             this.syncLog('connected revision is newer; refreshing', {
                                 eventRevision: revision
@@ -1826,6 +1853,7 @@
             },
             created() {
                 // Bookkeeping that nothing renders, so it needn't be reactive
+                this.deviceId = null;
                 this.flushPromise = null;
                 this.retryTimer = null;
                 this.retryDelay = RETRY_MIN_MS;

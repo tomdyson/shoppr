@@ -73,7 +73,7 @@ function openTab(storage = new FakeStorage(), path = `/${LIST}`, share = undefin
         static CLOSED = 2;
         readyState = 1;
         listeners = {};
-        constructor() { tab.streams.push(this); }
+        constructor(url) { this.url = url; tab.streams.push(this); }
         addEventListener(type, listener) { this.listeners[type] = listener; }
         close() { this.readyState = EventSource.CLOSED; }
     }
@@ -201,7 +201,7 @@ test('a list the app says is gone is forgotten', async () => {
     tab.page.resync();
     await tab.reply('GET', 404, { detail: 'Shopping list not found' });
     assert.equal(tab.page.isViewMode, false);
-    assert.deepEqual(Object.keys(tab.storage), []);
+    assert.deepEqual(Object.keys(tab.storage).filter(key => key !== 'shoppr.deviceId'), []);
 });
 
 test("someone else's change to the same item, made after ours, wins", async () => {
@@ -442,7 +442,7 @@ test('forgetting a list clears its waiting colours too', async () => {
     await tab.reply('PUT', 404, { detail: 'Item not found' });
     tab.page.saveChange(tab.page.findItem(EGGS), 'color', 'blue');
     await tab.reply('GET', 404, { detail: 'Shopping list not found' });
-    assert.deepEqual(Object.keys(tab.storage), []);
+    assert.deepEqual(Object.keys(tab.storage).filter(key => key !== 'shoppr.deviceId'), []);
 });
 
 test('Split is not offered during an edit, so it cannot discard one', async () => {
@@ -498,4 +498,36 @@ test('a filter survives its colour being cleared and put back in Split mode', as
     tab.page.paintItem(tab.page.findItem(EGGS));
     tab.page.finishSplit();
     assert.equal(tab.page.view.filter, 'all');
+});
+
+test('Split appears automatically when another device opens a list created here', async () => {
+    const creator = await createList(cancelled);
+    assert.equal(creator.page.canSplit, false);
+
+    // Live notification while the creator has the list open
+    creator.streams.at(-1).listeners['list-change']({
+        data: JSON.stringify({ type: 'list.shared' })
+    });
+    assert.ok(creator.page.canSplit);
+    const reopened = await openLoadedTab(0, creator.storage);
+    assert.ok(reopened.page.canSplit, 'remembered after a reload');
+
+    // Notification on reconnect (e.g. after switching back from a messaging app)
+    const returning = await createList(cancelled);
+    assert.equal(returning.page.canSplit, false);
+    returning.streams.at(-1).listeners['list-change']({
+        data: JSON.stringify({ type: 'connected', revision: 0, shared: true })
+    });
+    assert.ok(returning.page.canSplit);
+});
+
+test('tabs on the same device share one event stream client id, different devices do not', async () => {
+    const first = await openLoadedTab();
+    const second = await openLoadedTab(10, first.storage);
+    const otherDevice = await openLoadedTab();
+
+    const clientOf = tab => new URLSearchParams(tab.streams.at(-1).url.split('?')[1]).get('client');
+    assert.ok(clientOf(first));
+    assert.equal(clientOf(second), clientOf(first));
+    assert.notEqual(clientOf(otherDevice), clientOf(first));
 });
