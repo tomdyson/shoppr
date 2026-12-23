@@ -568,8 +568,8 @@
         const RETRY_MIN_MS = 1000;
         const RETRY_MAX_MS = 30000;
 
-        // Lists are deleted from the server after 28 days (cleanup.py), so older
-        // copies saved on this device are no use.
+        // Copies of lists saved on this device are dropped if they haven't been updated
+        // for this long, to save space. The lists stay on the server.
         const SAVED_LIST_MAX_AGE_MS = 28 * 24 * 60 * 60 * 1000;
 
         // The parts of an item that shoppers change by tapping

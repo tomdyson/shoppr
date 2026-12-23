@@ -76,7 +76,7 @@ A mobile-first shopping list app using FastAPI + Vue.js + OpenRouter API for AI-
 - `shopping_lists` stores `raw_input` (pasted text or OCR text) and `input_type` (`text` / `image`) for prompt optimization analysis
 - `shopping_items.color` is the shopper's share of a split list, or NULL
 - 5-character URL slugs for list sharing
-- Automatic cleanup after 28 days (via `cleanup.py`)
+- Lists are kept indefinitely. `cleanup.py` deletes those created over 28 days ago, but is only run by hand
 
 ## Development Setup
 
