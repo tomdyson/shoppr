@@ -132,8 +132,8 @@ def test_database_update_item_status(temp_db, mock_llm_response):
     assert first_item['checked'] is False
 
     # Update to checked
-    revision = database.update_item_status(list_id, item_id, True)
-    assert revision == 1
+    updated = database.update_item(list_id, item_id, {"checked": True})
+    assert updated == {"checked": True, "color": None, "revision": 1}
 
     # Verify update
     updated_list = database.get_shopping_list(list_id)
@@ -145,8 +145,7 @@ def test_database_update_item_status(temp_db, mock_llm_response):
     assert updated_item['checked'] is True
 
     # Test updating non-existent item
-    revision = database.update_item_status(list_id, 99999, True)
-    assert revision is None
+    assert database.update_item(list_id, 99999, {"checked": True}) is None
 
 
 # Test 3: Database - Update shopping list with edit
@@ -162,7 +161,7 @@ def test_database_update_shopping_list(temp_db, mock_llm_response):
         for item in group['items']
         if 'banana' in item['name'].lower()
     )
-    database.update_item_status(list_id, bananas_item['id'], True)
+    database.update_item(list_id, bananas_item['id'], {"checked": True})
 
     # New items (remove bread, add eggs, keep milk and bananas)
     new_items = [
@@ -227,7 +226,7 @@ def test_database_edit_keeps_item_ids(temp_db):
         [item("Milk"), item("Eggs"), item("Milk", "oat"), item("Butter")], "tesco"
     )
     milk, eggs, oat_milk, butter = items_by_order(list_id)
-    database.update_item_status(list_id, oat_milk["id"], True)
+    database.update_item(list_id, oat_milk["id"], {"checked": True})
 
     database.update_shopping_list(
         list_id, [item("Cheese"), item("milk", "2L"), item("Milk", "oat"), item("Eggs")], {}
@@ -241,8 +240,8 @@ def test_database_edit_keeps_item_ids(temp_db):
     assert cheese["id"] not in {milk["id"], eggs["id"], oat_milk["id"], butter["id"]}
 
     # A tick saved before the edit still lands; one for a removed item does not
-    assert database.update_item_status(list_id, eggs["id"], True) is not None
-    assert database.update_item_status(list_id, butter["id"], True) is None
+    assert database.update_item(list_id, eggs["id"], {"checked": True}) is not None
+    assert database.update_item(list_id, butter["id"], {"checked": True}) is None
 
 
 def test_database_edit_matches_duplicate_names_by_quantity(temp_db):
@@ -266,7 +265,7 @@ def test_database_edit_matches_duplicate_names_by_quantity(temp_db):
     assert [i["id"] for i in items(list_id)] == [two_litre["id"]]
 
     # A tick saved offline for the removed item doesn't land on the other one
-    assert database.update_item_status(list_id, one_litre["id"], True) is None
+    assert database.update_item(list_id, one_litre["id"], {"checked": True}) is None
     assert not items(list_id)[0]["checked"]
 
 
@@ -454,6 +453,7 @@ def test_api_update_item(client, temp_db, mock_llm_response):
         "revision": 1,
         "item_id": item_id,
         "checked": True,
+        "color": None,
     }
 
     # Verify it was updated
@@ -471,6 +471,59 @@ def test_api_update_item(client, temp_db, mock_llm_response):
         json={"checked": True}
     )
     assert response.status_code == 404
+
+
+def test_api_color_item(client, temp_db, mock_llm_response):
+    """Colours and ticks change independently, and events carry both."""
+    list_id = database.create_shopping_list(mock_llm_response, "tesco")
+    item_id = database.get_shopping_list(list_id)["groups"][0]["items"][0]["id"]
+    url = f"/api/list/{list_id}/item/{item_id}"
+
+    def saved():
+        item = client.get(f"/api/list/{list_id}").json()["groups"][0]["items"][0]
+        return item["checked"], item["color"]
+
+    event_queue = main.list_event_broker.subscribe(list_id)
+    try:
+        assert client.put(url, json={"color": "blue"}).json()["revision"] == 1
+        assert saved() == (False, "blue")
+        assert client.put(url, json={"checked": True}).status_code == 200
+        assert saved() == (True, "blue")
+        event_queue.get_nowait()
+        assert event_queue.get_nowait() == {
+            "type": "item.updated", "revision": 2, "item_id": item_id, "checked": True, "color": "blue",
+        }
+    finally:
+        main.list_event_broker.unsubscribe(list_id, event_queue)
+
+    for bad in ({"color": "beige"}, {"checked": None}, {}):
+        assert client.put(url, json=bad).status_code == 422
+    assert saved() == (True, "blue")
+
+    assert client.put(url, json={"color": None}).status_code == 200
+    assert saved() == (True, None)
+
+
+def test_colors_survive_edits_and_a_change_of_supermarket(temp_db):
+    list_id = database.create_shopping_list(
+        [{"name": "Milk", "area": "dairy", "area_order": 3}], "tesco"
+    )
+    item_id = database.get_shopping_list(list_id)["groups"][0]["items"][0]["id"]
+    database.update_item(list_id, item_id, {"color": "yellow"})
+
+    database.update_shopping_list(list_id, [
+        {"name": "Bread", "area": "bakery", "area_order": 2},
+        {"name": "Milk", "quantity": "2L", "area": "dairy", "area_order": 3},
+    ], {})
+    items = {i["name"]: i for g in database.get_shopping_list(list_id)["groups"] for i in g["items"]}
+    assert (items["Milk"]["color"], items["Bread"]["color"]) == ("yellow", None)
+
+    database.recategorise_list(list_id, "aldi", [
+        {"id": i["id"], "area": "other", "area_order": 9, "item_order": n}
+        for n, i in enumerate(items.values())
+    ])
+    items = {i["name"]: i for g in database.get_shopping_list(list_id)["groups"] for i in g["items"]}
+    assert items["Milk"]["color"] == "yellow"
 
 
 # Test 9: Slug validation
@@ -534,7 +587,7 @@ def test_api_change_supermarket_resorts_in_place(client, temp_db, mock_llm_respo
     """Changing supermarket re-sorts items, keeps ids and ticks, and bumps the revision."""
     list_id = database.create_shopping_list(mock_llm_response, None)
     before = _item_ids_by_name(list_id)
-    database.update_item_status(list_id, before['Bananas']['id'], True)
+    database.update_item(list_id, before['Bananas']['id'], {"checked": True})
 
     llm_answer = _llm_areas(before, {
         "Semi-skimmed milk": "dairy",
